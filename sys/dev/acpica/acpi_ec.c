@@ -181,9 +181,10 @@ static SYSCTL_NODE(_debug_acpi, OID_AUTO, ec,
     CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
     "EC debugging");
 
-static int	ec_burst_mode;
+#define EC_BURST_MULTI_BYTE	2
+static int	ec_burst_mode = EC_BURST_MULTI_BYTE;
 SYSCTL_INT(_debug_acpi_ec, OID_AUTO, burst, CTLFLAG_RWTUN, &ec_burst_mode, 0,
-    "Enable use of burst mode (faster for nearly all systems)");
+    "EC burst mode (0: disabled, 1: all accesses, 2: multi-byte only)");
 static int	ec_polled_mode;
 SYSCTL_INT(_debug_acpi_ec, OID_AUTO, polled, CTLFLAG_RWTUN, &ec_polled_mode, 0,
     "Force use of polled mode (only if interrupt mode doesn't work)");
@@ -776,6 +777,7 @@ EcSpaceHandler(UINT32 Function, ACPI_PHYSICAL_ADDRESS Address, UINT32 Width,
     ACPI_PHYSICAL_ADDRESS	EcAddr;
     UINT8			*EcData;
     ACPI_STATUS			Status;
+    int				burst_mode;
 
     ACPI_FUNCTION_TRACE_U32((char *)(uintptr_t)__func__, (UINT32)Address);
 
@@ -804,9 +806,11 @@ EcSpaceHandler(UINT32 Function, ACPI_PHYSICAL_ADDRESS Address, UINT32 Width,
 	return_ACPI_STATUS (Status);
 
     /* If we can't start burst mode, continue anyway. */
-    Status = EcCommand(sc, EC_COMMAND_BURST_ENABLE);
-    if (ACPI_SUCCESS(Status)) {
-	if (EC_GET_DATA(sc) == EC_BURST_ACK) {
+    burst_mode = ec_burst_mode;
+    if (burst_mode != 0 &&
+	(burst_mode != EC_BURST_MULTI_BYTE || Width > 8)) {
+	Status = EcCommand(sc, EC_COMMAND_BURST_ENABLE);
+	if (ACPI_SUCCESS(Status) && EC_GET_DATA(sc) == EC_BURST_ACK) {
 	    CTR0(KTR_ACPI, "ec burst enabled");
 	    sc->ec_burstactive = TRUE;
 	}
@@ -928,10 +932,6 @@ EcCommand(struct acpi_ec_softc *sc, EC_COMMAND cmd)
     u_int	gen_count;
 
     ACPI_SERIAL_ASSERT(ec);
-
-    /* Don't use burst mode if user disabled it. */
-    if (!ec_burst_mode && cmd == EC_COMMAND_BURST_ENABLE)
-	return (AE_ERROR);
 
     /* Decide what to wait for based on command type. */
     switch (cmd) {
