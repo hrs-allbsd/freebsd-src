@@ -170,11 +170,13 @@ pl330_intr(void *arg)
 	WRITE4(sc, INTCLR, pending);
 
 	for (c = 0; c < PL330_NCHANNELS; c++) {
-		if ((pending & (1 << c)) == 0) {
+		if ((pending & (1u << c)) == 0) {
 			continue;
 		}
 		chan = &sc->channels[c];
 		xchan = chan->xchan;
+		if (xchan == NULL)
+			continue;
 		st.error = 0;
 		st.transferred = 0;
 		for (i = 0; i < chan->enqueued; i++) {
@@ -347,10 +349,16 @@ pl330_attach(device_t dev)
 		if (sc->res[i + 1] == NULL)
 			break;
 		err = bus_setup_intr(dev, sc->res[i + 1], INTR_TYPE_MISC | INTR_MPSAFE,
-		    NULL, pl330_intr, sc, sc->ih[i]);
+		    NULL, pl330_intr, sc, &sc->ih[i]);
 		if (err) {
-			device_printf(dev, "Unable to alloc interrupt resource.\n");
-			return (ENXIO);
+			device_printf(dev, "Cannot set up interrupt %d: %d\n",
+			    i, err);
+			while (i > 0) {
+				i--;
+				bus_teardown_intr(dev, sc->res[i + 1], sc->ih[i]);
+			}
+			bus_release_resources(dev, pl330_spec, sc->res);
+			return (err);
 		}
 	}
 
@@ -364,7 +372,8 @@ pl330_attach(device_t dev)
 static int
 pl330_detach(device_t dev)
 {
-	return (0);
+	/* Channel users and interrupt handlers remain registered. */
+	return (EBUSY);
 }
 
 static int
