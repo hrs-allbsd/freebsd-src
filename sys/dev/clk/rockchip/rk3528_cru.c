@@ -174,6 +174,15 @@ static struct rk_cru_gate rk3528_wdt_gates[] = {
 	GATE(TCLK_WDT_NS, "tclk_wdt_ns", "xin24m", 10, 0),
 };
 
+/* SARADC conversion and APB clocks. */
+static struct rk_clk rk3528_saradc_clks[] = {
+	CDIV(0, "saradc_div", "xin24m", 0, 74, 0, 3),
+};
+static struct rk_cru_gate rk3528_saradc_gates[] = {
+	GATE(PCLK_SARADC, "pclk_saradc", "pclk_vpu_root", 32, 11),
+	GATE(CLK_SARADC, "clk_saradc", "saradc_div", 32, 12),
+};
+
 /* USB2 OTG clocks; the combo PHY stays assigned to PCIe. */
 static struct rk_cru_gate rk3528_usb_gates[] = {
 	GATE(PCLK_USBPHY, "pclk_usbphy", "pclk_vo_root", 43, 13),
@@ -232,7 +241,7 @@ rk3528_reset_valid(struct rk_cru_softc *sc, intptr_t id)
 {
 	if (sc->type >= 9 && id >= 415 && id <= 419)
 		return (true);
-	if (sc->type >= 8 && (id == 529 || id == 58))
+	if (sc->type >= 8 && (id == 523 || id == 529 || id == 58))
 		return (true);
 	if (sc->type >= 6 && (id == 159 || id == 160))
 		return (true);
@@ -323,6 +332,8 @@ rk3528_cru_attach(device_t dev)
 			clock_bytes += sizeof(rk3528_thermal_clks);
 		if (trim)
 			clock_bytes += sizeof(rk3528_trim_clks);
+		if (usb)
+			clock_bytes += sizeof(rk3528_saradc_clks);
 		if (emmc)
 			clock_bytes += sizeof(rk3528_emmc_clks);
 		sc->clks = malloc(clock_bytes, M_DEVBUF, M_WAITOK);
@@ -342,7 +353,8 @@ rk3528_cru_attach(device_t dev)
 		if (wdt)
 			gate_bytes += sizeof(rk3528_wdt_gates);
 		if (usb)
-			gate_bytes += sizeof(rk3528_usb_gates);
+			gate_bytes += sizeof(rk3528_usb_gates) +
+			    sizeof(rk3528_saradc_gates);
 		if (emmc)
 			gate_bytes += sizeof(rk3528_emmc_gates);
 		sc->gates = malloc(gate_bytes, M_DEVBUF, M_WAITOK);
@@ -394,6 +406,12 @@ rk3528_cru_attach(device_t dev)
 		sc->type = 6;
 	}
 	if (usb) {
+		memcpy(sc->clks + sc->nclks, rk3528_saradc_clks,
+		    sizeof(rk3528_saradc_clks));
+		sc->nclks += nitems(rk3528_saradc_clks);
+		memcpy(sc->gates + sc->ngates, rk3528_saradc_gates,
+		    sizeof(rk3528_saradc_gates));
+		sc->ngates += nitems(rk3528_saradc_gates);
 		memcpy(sc->gates + sc->ngates, rk3528_usb_gates,
 		    sizeof(rk3528_usb_gates));
 		sc->ngates += nitems(rk3528_usb_gates);
