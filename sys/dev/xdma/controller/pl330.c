@@ -42,6 +42,7 @@
 #include <sys/sglist.h>
 #include <sys/module.h>
 #include <sys/lock.h>
+#include <sys/mutex.h>
 #include <sys/resource.h>
 #include <sys/rman.h>
 
@@ -97,6 +98,7 @@ struct pl330_fdt_data {
 
 struct pl330_softc {
 	device_t		dev;
+	struct mtx		reg_lock;
 	struct resource		*res[PL330_NCHANNELS + 1];
 	void			*ih[PL330_NCHANNELS];
 	struct pl330_channel	channels[PL330_NCHANNELS];
@@ -161,6 +163,7 @@ pl330_intr(void *arg)
 
 	sc = arg;
 
+	mtx_lock(&sc->reg_lock);
 	pending = READ4(sc, INTMIS);
 
 	dprintf("%s: 0x%x, LC0 %x, SAR %x DAR %x\n",
@@ -168,6 +171,7 @@ pl330_intr(void *arg)
 	    READ4(sc, SAR(0)), READ4(sc, DAR(0)));
 
 	WRITE4(sc, INTCLR, pending);
+	mtx_unlock(&sc->reg_lock);
 
 	for (c = 0; c < PL330_NCHANNELS; c++) {
 		if ((pending & (1u << c)) == 0) {
@@ -344,6 +348,7 @@ pl330_attach(device_t dev)
 		return (ENXIO);
 	}
 
+	mtx_init(&sc->reg_lock, "pl330 registers", NULL, MTX_DEF);
 	/* Setup interrupt handler */
 	for (i = 0; i < PL330_NCHANNELS; i++) {
 		if (sc->res[i + 1] == NULL)
@@ -357,6 +362,7 @@ pl330_attach(device_t dev)
 				i--;
 				bus_teardown_intr(dev, sc->res[i + 1], sc->ih[i]);
 			}
+			mtx_destroy(&sc->reg_lock);
 			bus_release_resources(dev, pl330_spec, sc->res);
 			return (err);
 		}
@@ -555,19 +561,23 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 
 	emit_go(dbuf, chan->index, chan->ibuf_phys, 0);
 
-	reg = (dbuf[1] << 24) | (dbuf[0] << 16);
+	mtx_lock(&sc->reg_lock);
+	reg = ((uint32_t)dbuf[1] << 24) | ((uint32_t)dbuf[0] << 16);
 	WRITE4(sc, DBGINST0, reg);
-	reg = (dbuf[5] << 24) | (dbuf[4] << 16) | (dbuf[3] << 8) | dbuf[2];
+	reg = ((uint32_t)dbuf[5] << 24) | ((uint32_t)dbuf[4] << 16) |
+	    ((uint32_t)dbuf[3] << 8) | dbuf[2];
 	WRITE4(sc, DBGINST1, reg);
 
-	WRITE4(sc, INTCLR, 0xffffffff);
-	WRITE4(sc, INTEN, (1 << chan->index));
+	reg = 1u << chan->index;
+	WRITE4(sc, INTEN, READ4(sc, INTEN) | reg);
+	WRITE4(sc, INTCLR, reg);
 
 	chan->enqueued = sg_n;
 	chan->capacity = 0;
 
 	/* Start operation */
 	WRITE4(sc, DBGCMD, 0);
+	mtx_unlock(&sc->reg_lock);
 
 	return (0);
 }
