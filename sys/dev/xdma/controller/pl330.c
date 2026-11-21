@@ -79,7 +79,12 @@
 	bus_write_4(_sc->res[0], _reg, _val)
 
 #define	PL330_NCHANNELS	32
-#define	PL330_MAXLOAD	2048
+#define	PL330_PROGRAM_SIZE	(PAGE_SIZE * 8)
+#define	PL330_LOOP_CHUNK	128
+#define	PL330_LOOP_MAX		256
+/* Three MOVs and transfer loops; SEV and END add three bytes. */
+#define	PL330_SEGMENT_BYTES	38
+#define	PL330_MAXLOAD	((PL330_PROGRAM_SIZE - 3) / PL330_SEGMENT_BYTES)
 
 struct pl330_channel {
 	struct pl330_softc	*sc;
@@ -394,17 +399,20 @@ pl330_channel_alloc(device_t dev, struct xdma_channel *xchan)
 	for (i = 0; i < PL330_NCHANNELS; i++) {
 		chan = &sc->channels[i];
 		if (chan->used == 0) {
+			if (chan->ibuf == NULL) {
+				chan->ibuf = (void *)kmem_alloc_contig(
+				    PL330_PROGRAM_SIZE, M_ZERO, 0, UINT32_MAX,
+				    PAGE_SIZE, 0, VM_MEMATTR_UNCACHEABLE);
+				if (chan->ibuf == NULL)
+					return (ENOMEM);
+				chan->ibuf_phys = vtophys(chan->ibuf);
+			}
 			chan->xchan = xchan;
 			xchan->chan = (void *)chan;
 			xchan->caps |= XCHAN_CAP_BUSDMA;
 			chan->index = i;
 			chan->sc = sc;
 			chan->used = 1;
-
-			chan->ibuf = (void *)kmem_alloc_contig(PAGE_SIZE * 8,
-			    M_ZERO, 0, ~0, PAGE_SIZE, 0,
-			    VM_MEMATTR_UNCACHEABLE);
-			chan->ibuf_phys = vtophys(chan->ibuf);
 
 			return (0);
 		}
@@ -478,9 +486,66 @@ pl330_ccr_port_width(struct xdma_sglist *sg, uint32_t *addr)
 }
 
 static int
+pl330_check_segment(const struct xdma_sglist *sg)
+{
+	bus_addr_t memory;
+	size_t count;
+	u_int width;
+
+	width = sg->src_width;
+	if ((width != 1 && width != 2 && width != 4) ||
+	    width != sg->dst_width || sg->len == 0 || sg->len % width != 0 ||
+	    sg->src_addr % width != 0 || sg->dst_addr % width != 0)
+		return (EINVAL);
+	if (sg->direction != XDMA_MEM_TO_DEV && sg->direction != XDMA_DEV_TO_MEM)
+		return (EOPNOTSUPP);
+	if (sg->src_addr > UINT32_MAX || sg->dst_addr > UINT32_MAX)
+		return (EFBIG);
+	memory = sg->direction == XDMA_MEM_TO_DEV ? sg->src_addr : sg->dst_addr;
+	if (sg->len - 1 > UINT32_MAX - memory)
+		return (EFBIG);
+
+	count = sg->len / width;
+	if (count > PL330_LOOP_CHUNK * PL330_LOOP_MAX)
+		return (EFBIG);
+	return (0);
+}
+
+static uint32_t
+pl330_emit_transfers(uint8_t *buf, uint32_t count, uint32_t request)
+{
+	uint32_t chunk_start, loop_start, off, remainder;
+
+	off = 0;
+	remainder = count;
+	if (count > PL330_LOOP_CHUNK) {
+		off += emit_lp(buf + off, 0, count / PL330_LOOP_CHUNK);
+		chunk_start = off;
+		off += emit_lp(buf + off, 1, PL330_LOOP_CHUNK);
+		loop_start = off;
+		off += emit_wfp(buf + off, request);
+		off += emit_ld(buf + off, 1);
+		off += emit_st(buf + off, 1);
+		off += emit_lpend(buf + off, 1, 1, off - loop_start);
+		off += emit_lpend(buf + off, 0, 1, off - chunk_start);
+		remainder = count % PL330_LOOP_CHUNK;
+	}
+	if (remainder != 0) {
+		off += emit_lp(buf + off, 0, remainder);
+		loop_start = off;
+		off += emit_wfp(buf + off, request);
+		off += emit_ld(buf + off, 1);
+		off += emit_st(buf + off, 1);
+		off += emit_lpend(buf + off, 0, 1, off - loop_start);
+	}
+	return (off);
+}
+
+static int
 pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
     struct xdma_sglist *sg, uint32_t sg_n)
 {
+	struct xdma_transfer_status status;
 	struct pl330_fdt_data *data;
 	xdma_controller_t *xdma;
 	struct pl330_channel *chan;
@@ -490,12 +555,10 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 	uint32_t len;
 	uint32_t reg;
 	uint32_t offs;
-	uint32_t cnt;
 	uint8_t *ibuf;
 	uint8_t dbuf[6];
-	uint8_t offs0, offs1;
 	int err;
-	int i;
+	uint32_t i;
 
 	sc = device_get_softc(dev);
 
@@ -507,9 +570,16 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 
 	dprintf("%s: chan->index %d\n", __func__, chan->index);
 
+	if (sg_n > PL330_MAXLOAD) {
+		err = EFBIG;
+		goto reject;
+	}
 	offs = 0;
 
 	for (i = 0; i < sg_n; i++) {
+		err = pl330_check_segment(&sg[i]);
+		if (err != 0)
+			goto reject;
 		if (sg[i].direction == XDMA_DEV_TO_MEM)
 			reg = CCR_DST_INC;
 		else {
@@ -519,7 +589,7 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 
 		err = pl330_ccr_port_width(&sg[i], &reg);
 		if (err != 0)
-			return (err);
+			goto reject;
 
 		offs += emit_mov(&chan->ibuf[offs], R_CCR, reg);
 
@@ -533,27 +603,8 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 		offs += emit_mov(&ibuf[offs], R_SAR, src_addr_lo);
 		offs += emit_mov(&ibuf[offs], R_DAR, dst_addr_lo);
 
-		if (sg[i].src_width != sg[i].dst_width)
-			return (-1); /* Not supported. */
-
-		cnt = (len / sg[i].src_width);
-		if (cnt > 128) {
-			offs += emit_lp(&ibuf[offs], 0, cnt / 128);
-			offs0 = offs;
-			offs += emit_lp(&ibuf[offs], 1, 128);
-			offs1 = offs;
-		} else {
-			offs += emit_lp(&ibuf[offs], 0, cnt);
-			offs0 = offs;
-		}
-		offs += emit_wfp(&ibuf[offs], data->periph_id);
-		offs += emit_ld(&ibuf[offs], 1);
-		offs += emit_st(&ibuf[offs], 1);
-
-		if (cnt > 128)
-			offs += emit_lpend(&ibuf[offs], 1, 1, (offs - offs1));
-
-		offs += emit_lpend(&ibuf[offs], 0, 1, (offs - offs0));
+		offs += pl330_emit_transfers(ibuf + offs, len / sg[i].src_width,
+		    data->periph_id);
 	}
 
 	offs += emit_sev(&ibuf[offs], chan->index);
@@ -580,6 +631,14 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 	mtx_unlock(&sc->reg_lock);
 
 	return (0);
+
+reject:
+	/* xDMA has already moved the batch to the processing queue. */
+	status.error = err;
+	status.transferred = 0;
+	for (i = 0; i < sg_n; i++)
+		xchan_seg_done(xchan, &status);
+	return (err);
 }
 
 static int
