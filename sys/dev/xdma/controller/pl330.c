@@ -82,9 +82,9 @@
 #define	PL330_PROGRAM_SIZE	(PAGE_SIZE * 8)
 #define	PL330_LOOP_CHUNK	128
 #define	PL330_LOOP_MAX		256
-/* Three MOVs and transfer loops; SEV and END add three bytes. */
+/* Three MOVs and transfer loops; WMB, SEV and END add four bytes. */
 #define	PL330_SEGMENT_BYTES	38
-#define	PL330_MAXLOAD	((PL330_PROGRAM_SIZE - 3) / PL330_SEGMENT_BYTES)
+#define	PL330_MAXLOAD	((PL330_PROGRAM_SIZE - 4) / PL330_SEGMENT_BYTES)
 
 struct pl330_channel {
 	struct pl330_softc	*sc;
@@ -184,21 +184,30 @@ pl330_intr(void *arg)
 		}
 		chan = &sc->channels[c];
 		xchan = chan->xchan;
-		if (xchan == NULL)
+		if (xchan == NULL || chan->enqueued == 0)
 			continue;
+		XCHAN_LOCK(xchan);
+		if (chan->enqueued == 0) {
+			XCHAN_UNLOCK(xchan);
+			continue;
+		}
 		st.error = 0;
 		st.transferred = 0;
-		for (i = 0; i < chan->enqueued; i++) {
-			xchan_seg_done(xchan, &st);
-		}
-
-		/* Accept new requests. */
-		chan->capacity = PL330_MAXLOAD;
-
-		/* Finish operation */
 		status.error = 0;
 		status.transferred = 0;
-		xdma_callback(chan->xchan, &status);
+		for (i = 0; i < chan->enqueued; i++) {
+			st.transferred += xchan->sg[i].len;
+			xchan_seg_done(xchan, &st);
+			if (xchan->sg[i].last) {
+				status.transferred += st.transferred;
+				st.transferred = 0;
+			}
+		}
+		chan->enqueued = 0;
+		chan->capacity = PL330_MAXLOAD;
+		XCHAN_UNLOCK(xchan);
+
+		xdma_callback(xchan, &status);
 	}
 }
 
@@ -607,6 +616,7 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 		    data->periph_id);
 	}
 
+	ibuf[offs++] = DMAWMB;
 	offs += emit_sev(&ibuf[offs], chan->index);
 	offs += emit_end(&ibuf[offs]);
 
