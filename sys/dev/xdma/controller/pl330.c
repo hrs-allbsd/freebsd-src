@@ -78,6 +78,10 @@
 #define	WRITE4(_sc, _reg, _val)	\
 	bus_write_4(_sc->res[0], _reg, _val)
 
+#define	PL330_DBG_TIMEOUT_US	100
+#define	PL330_STOP_TIMEOUT_US	100
+#define	PL330_FSC		0x34
+#define	PL330_DBG_BUSY		(1u << 0)
 #define	PL330_DSR_NS		(1u << 9)
 #define	PL330_CCR_NS		((1u << 9) | (1u << 23))
 #define	PL330_LPEND_ALWAYS	0
@@ -109,6 +113,7 @@ struct pl330_softc {
 	device_t		dev;
 	struct mtx		reg_lock;
 	bool			periph_handshake;
+	uint32_t		active;	/* Protected by reg_lock. */
 	struct resource		*res[PL330_NCHANNELS + 1];
 	void			*ih[PL330_NCHANNELS];
 	struct pl330_channel	channels[PL330_NCHANNELS];
@@ -181,6 +186,8 @@ pl330_intr(void *arg)
 	    READ4(sc, SAR(0)), READ4(sc, DAR(0)));
 
 	WRITE4(sc, INTCLR, pending);
+	pending &= sc->active;
+	sc->active &= ~pending;
 	mtx_unlock(&sc->reg_lock);
 
 	for (c = 0; c < PL330_NCHANNELS; c++) {
@@ -189,7 +196,7 @@ pl330_intr(void *arg)
 		}
 		chan = &sc->channels[c];
 		xchan = chan->xchan;
-		if (xchan == NULL || chan->enqueued == 0)
+		if (xchan == NULL)
 			continue;
 		XCHAN_LOCK(xchan);
 		if (chan->enqueued == 0) {
@@ -516,6 +523,18 @@ pl330_ccr_port_width(struct xdma_sglist *sg, uint32_t *addr)
 }
 
 static int
+pl330_debug_wait(struct pl330_softc *sc)
+{
+	mtx_assert(&sc->reg_lock, MA_OWNED);
+	for (u_int i = 0; i < PL330_DBG_TIMEOUT_US; i++) {
+		if ((READ4(sc, DBGSTATUS) & PL330_DBG_BUSY) == 0)
+			return (0);
+		DELAY(1);
+	}
+	return (ETIMEDOUT);
+}
+
+static int
 pl330_check_segment(const struct xdma_sglist *sg)
 {
 	bus_addr_t memory;
@@ -666,6 +685,11 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 	emit_go(dbuf, chan->index, chan->ibuf_phys, nonsecure);
 
 	mtx_lock(&sc->reg_lock);
+	err = pl330_debug_wait(sc);
+	if (err != 0) {
+		mtx_unlock(&sc->reg_lock);
+		goto reject;
+	}
 	reg = ((uint32_t)dbuf[1] << 24) | ((uint32_t)dbuf[0] << 16);
 	WRITE4(sc, DBGINST0, reg);
 	reg = ((uint32_t)dbuf[5] << 24) | ((uint32_t)dbuf[4] << 16) |
@@ -678,6 +702,7 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 
 	chan->enqueued = sg_n;
 	chan->capacity = 0;
+	sc->active |= reg;
 
 	/* Start operation */
 	WRITE4(sc, DBGCMD, 0);
@@ -707,12 +732,78 @@ pl330_channel_prep_sg(device_t dev, struct xdma_channel *xchan)
 	return (0);
 }
 
+static bool
+pl330_stop_channel(struct pl330_softc *sc, u_int channel)
+{
+	uint32_t bit;
+
+	mtx_assert(&sc->reg_lock, MA_OWNED);
+	bit = 1u << channel;
+	if ((READ4(sc, CSR(channel)) & 0xf) == 0 &&
+	    (READ4(sc, PL330_FSC) & bit) == 0)
+		return (true);
+	if (pl330_debug_wait(sc) != 0)
+		return (false);
+
+	WRITE4(sc, DBGINST0, (DMAKILL << 16) | (channel << 8) | 1u);
+	WRITE4(sc, DBGINST1, 0);
+	WRITE4(sc, DBGCMD, 0);
+	for (u_int i = 0; i < PL330_STOP_TIMEOUT_US; i++) {
+		if ((READ4(sc, CSR(channel)) & 0xf) == 0 &&
+		    (READ4(sc, PL330_FSC) & bit) == 0)
+			return (true);
+		DELAY(1);
+	}
+	return (false);
+}
+
+static int
+pl330_terminate(struct pl330_softc *sc, xdma_channel_t *xchan)
+{
+	xdma_transfer_status_t status = { .error = ECANCELED };
+	struct pl330_channel *chan;
+	uint32_t bit;
+
+	chan = xchan->chan;
+	bit = 1u << chan->index;
+	XCHAN_LOCK(xchan);
+	if (chan->enqueued == 0) {
+		XCHAN_UNLOCK(xchan);
+		return (0);
+	}
+
+	mtx_lock(&sc->reg_lock);
+	if ((sc->active & bit) == 0) {
+		/* The interrupt handler already owns this completion. */
+		mtx_unlock(&sc->reg_lock);
+		XCHAN_UNLOCK(xchan);
+		return (EBUSY);
+	}
+	if (!pl330_stop_channel(sc, chan->index)) {
+		mtx_unlock(&sc->reg_lock);
+		XCHAN_UNLOCK(xchan);
+		return (ETIMEDOUT);
+	}
+	WRITE4(sc, INTCLR, bit);
+	sc->active &= ~bit;
+	mtx_unlock(&sc->reg_lock);
+
+	for (u_int i = 0; i < chan->enqueued; i++)
+		xchan_seg_done(xchan, &status);
+	chan->enqueued = 0;
+	chan->capacity = PL330_MAXLOAD;
+	XCHAN_UNLOCK(xchan);
+	xdma_callback(xchan, &status);
+	return (0);
+}
+
 static int
 pl330_channel_control(device_t dev, xdma_channel_t *xchan, int cmd)
 {
 	switch (cmd) {
-	case XDMA_CMD_BEGIN:
 	case XDMA_CMD_TERMINATE:
+		return (pl330_terminate(device_get_softc(dev), xchan));
+	case XDMA_CMD_BEGIN:
 	case XDMA_CMD_PAUSE:
 		/* TODO: implement me */
 		return (-1);
