@@ -78,12 +78,16 @@
 #define	WRITE4(_sc, _reg, _val)	\
 	bus_write_4(_sc->res[0], _reg, _val)
 
+#define	PL330_DSR_NS		(1u << 9)
+#define	PL330_CCR_NS		((1u << 9) | (1u << 23))
+#define	PL330_LPEND_ALWAYS	0
+#define	PL330_LPEND_BURST	3
 #define	PL330_NCHANNELS	32
 #define	PL330_PROGRAM_SIZE	(PAGE_SIZE * 8)
 #define	PL330_LOOP_CHUNK	128
 #define	PL330_LOOP_MAX		256
 /* Three MOVs and transfer loops; WMB, SEV and END add four bytes. */
-#define	PL330_SEGMENT_BYTES	38
+#define	PL330_SEGMENT_BYTES	40
 #define	PL330_MAXLOAD	((PL330_PROGRAM_SIZE - 4) / PL330_SEGMENT_BYTES)
 
 struct pl330_channel {
@@ -104,6 +108,7 @@ struct pl330_fdt_data {
 struct pl330_softc {
 	device_t		dev;
 	struct mtx		reg_lock;
+	bool			periph_handshake;
 	struct resource		*res[PL330_NCHANNELS + 1];
 	void			*ih[PL330_NCHANNELS];
 	struct pl330_channel	channels[PL330_NCHANNELS];
@@ -241,16 +246,13 @@ emit_lp(uint8_t *buf, uint8_t idx, uint32_t iter)
 
 static uint32_t
 emit_lpend(uint8_t *buf, uint8_t idx,
-    uint8_t burst, uint8_t jump_addr_relative)
+    uint8_t condition, uint8_t jump_addr_relative)
 {
 
 	buf[0] = DMALPEND;
 	buf[0] |= DMALPEND_NF;
 	buf[0] |= (idx << 2);
-	if (burst)
-		buf[0] |= (1 << 1) | (1 << 0);
-	else
-		buf[0] |= (0 << 1) | (1 << 0);
+	buf[0] |= condition;
 	buf[1] = jump_addr_relative;
 
 	return (2);
@@ -310,6 +312,24 @@ emit_wfp(uint8_t *buf, uint32_t p_id)
 	buf[1] = (p_id << 3);
 
 	return (2);
+}
+
+static uint32_t
+pl330_emit_peripheral_burst(uint8_t *buf, uint32_t request, bool rx)
+{
+	/* Wait for a burst and acknowledge it on the peripheral access. */
+	buf[0] = DMAWFP | (1 << 1);
+	buf[1] = request << 3;
+	if (rx) {
+		buf[2] = DMALDP | (1 << 1);
+		buf[3] = request << 3;
+		buf[4] = DMAST;
+	} else {
+		buf[2] = DMALD;
+		buf[3] = DMASTP | (1 << 1);
+		buf[4] = request << 3;
+	}
+	return (5);
 }
 
 static uint32_t
@@ -384,6 +404,7 @@ pl330_attach(device_t dev)
 
 	node = ofw_bus_get_node(dev);
 	xref = OF_xref_from_node(node);
+	sc->periph_handshake = OF_hasprop(node, "freebsd,periph-handshake");
 	OF_device_register_xref(xref, dev);
 
 	return (0);
@@ -521,7 +542,8 @@ pl330_check_segment(const struct xdma_sglist *sg)
 }
 
 static uint32_t
-pl330_emit_transfers(uint8_t *buf, uint32_t count, uint32_t request)
+pl330_emit_transfers(uint8_t *buf, uint32_t count, uint32_t request,
+    bool handshake, bool rx)
 {
 	uint32_t chunk_start, loop_start, off, remainder;
 
@@ -532,20 +554,31 @@ pl330_emit_transfers(uint8_t *buf, uint32_t count, uint32_t request)
 		chunk_start = off;
 		off += emit_lp(buf + off, 1, PL330_LOOP_CHUNK);
 		loop_start = off;
-		off += emit_wfp(buf + off, request);
-		off += emit_ld(buf + off, 1);
-		off += emit_st(buf + off, 1);
-		off += emit_lpend(buf + off, 1, 1, off - loop_start);
-		off += emit_lpend(buf + off, 0, 1, off - chunk_start);
+		if (handshake)
+			off += pl330_emit_peripheral_burst(buf + off, request, rx);
+		else {
+			off += emit_wfp(buf + off, request);
+			off += emit_ld(buf + off, 1);
+			off += emit_st(buf + off, 1);
+		}
+		off += emit_lpend(buf + off, 1,
+		    handshake ? PL330_LPEND_ALWAYS : PL330_LPEND_BURST, off - loop_start);
+		off += emit_lpend(buf + off, 0,
+		    handshake ? PL330_LPEND_ALWAYS : PL330_LPEND_BURST, off - chunk_start);
 		remainder = count % PL330_LOOP_CHUNK;
 	}
 	if (remainder != 0) {
 		off += emit_lp(buf + off, 0, remainder);
 		loop_start = off;
-		off += emit_wfp(buf + off, request);
-		off += emit_ld(buf + off, 1);
-		off += emit_st(buf + off, 1);
-		off += emit_lpend(buf + off, 0, 1, off - loop_start);
+		if (handshake)
+			off += pl330_emit_peripheral_burst(buf + off, request, rx);
+		else {
+			off += emit_wfp(buf + off, request);
+			off += emit_ld(buf + off, 1);
+			off += emit_st(buf + off, 1);
+		}
+		off += emit_lpend(buf + off, 0,
+		    handshake ? PL330_LPEND_ALWAYS : PL330_LPEND_BURST, off - loop_start);
 	}
 	return (off);
 }
@@ -566,6 +599,7 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 	uint32_t offs;
 	uint8_t *ibuf;
 	uint8_t dbuf[6];
+	bool nonsecure;
 	int err;
 	uint32_t i;
 
@@ -579,11 +613,16 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 
 	dprintf("%s: chan->index %d\n", __func__, chan->index);
 
+	if (sc->periph_handshake && data->periph_id > 31) {
+		err = EINVAL;
+		goto reject;
+	}
 	if (sg_n > PL330_MAXLOAD) {
 		err = EFBIG;
 		goto reject;
 	}
 	offs = 0;
+	nonsecure = sc->periph_handshake && (READ4(sc, DSR) & PL330_DSR_NS) != 0;
 
 	for (i = 0; i < sg_n; i++) {
 		err = pl330_check_segment(&sg[i]);
@@ -595,6 +634,9 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 			reg = CCR_SRC_INC;
 			reg |= (CCR_DST_PROT_PRIV);
 		}
+
+		if (nonsecure)
+			reg |= PL330_CCR_NS;
 
 		err = pl330_ccr_port_width(&sg[i], &reg);
 		if (err != 0)
@@ -613,14 +655,15 @@ pl330_channel_submit_sg(device_t dev, struct xdma_channel *xchan,
 		offs += emit_mov(&ibuf[offs], R_DAR, dst_addr_lo);
 
 		offs += pl330_emit_transfers(ibuf + offs, len / sg[i].src_width,
-		    data->periph_id);
+		    data->periph_id, sc->periph_handshake,
+		    sg[i].direction == XDMA_DEV_TO_MEM);
 	}
 
 	ibuf[offs++] = DMAWMB;
 	offs += emit_sev(&ibuf[offs], chan->index);
 	offs += emit_end(&ibuf[offs]);
 
-	emit_go(dbuf, chan->index, chan->ibuf_phys, 0);
+	emit_go(dbuf, chan->index, chan->ibuf_phys, nonsecure);
 
 	mtx_lock(&sc->reg_lock);
 	reg = ((uint32_t)dbuf[1] << 24) | ((uint32_t)dbuf[0] << 16);
