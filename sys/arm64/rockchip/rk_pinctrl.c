@@ -1630,6 +1630,10 @@ rk_pinctrl_attach(device_t dev)
 			device_printf(dev, "GPIO bank index out of range\n");
 			continue;
 		}
+		if (!ofw_bus_node_status_okay(node)) {
+			gpio_unit += 1;
+			continue;
+		}
 		cdev = simplebus_add_device(dev, node, 0, NULL, -1, NULL);
 		if (cdev == NULL) {
 			device_printf(dev, " Cannot add GPIO subdevice\n");
