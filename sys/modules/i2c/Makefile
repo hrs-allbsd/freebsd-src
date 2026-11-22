@@ -38,7 +38,7 @@ SUBDIR += hym8563 \
 
 .if ${MACHINE_CPUARCH} == "aarch64" || ${MACHINE_CPUARCH} == "amd64" || \
     ${MACHINE_CPUARCH} == "i386"
-SUBDIR += iichid
+SUBDIR += iichid gt911
 .endif
 
 .include <bsd.subdir.mk>
