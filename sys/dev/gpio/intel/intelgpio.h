@@ -44,6 +44,7 @@ struct intelgpio_platform {
 	int ncommunities;
 	char **hids;
 	const char *desc;
+	bool test_gpp_d3;
 };
 
 struct intelgpio_softc {
@@ -54,6 +55,20 @@ struct intelgpio_softc {
 
 	struct resource *sc_mem_res[INTELGPIO_MAX_COMMUNITIES];
 	uint32_t sc_padbar[INTELGPIO_MAX_COMMUNITIES];
+	struct resource *sc_test_irq;
+	void *sc_test_cookie;
+	struct resource *sc_test_regs;
+	bus_size_t sc_test_pad;
+	uint32_t sc_test_saved_padcfg;
+	uint32_t sc_test_padcfg;
+	u_long sc_test_count;
+	u_long sc_test_parent;
+	u_long sc_test_empty;
+	u_long sc_test_other;
+	int sc_test_flush;
+	struct eventhandler_entry *sc_test_query;
+	bool sc_test_armed;
+	bool sc_test_delivery;
 };
 
 DECLARE_CLASS(intelgpio_driver);

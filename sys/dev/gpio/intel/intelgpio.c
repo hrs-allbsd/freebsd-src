@@ -6,7 +6,9 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include <sys/bus.h>
+#include <sys/eventhandler.h>
 #include <sys/gpio.h>
 #include <sys/kernel.h>
 #include <sys/module.h>
@@ -22,6 +24,7 @@
 #include <dev/gpio/gpiobusvar.h>
 
 #include "intelgpio.h"
+#include "gt911_gpio.h"
 
 #include "gpio_if.h"
 #include "opt_acpi.h"
@@ -322,16 +325,237 @@ intelgpio_probe(device_t dev, const struct intelgpio_platform *plat)
 	return (rv);
 }
 
+/*
+ * Alder Lake-N test only: GPP_D is group 3 in community 1.
+ * Dispatch only GPP_D3 to the experimental GT911 consumer.
+ */
+#define	ADLN_GPP_D3		195
+#define	ADLN_GPP_D3_BIT		(1U << 3)
+#define	ADLN_PAD_OWN		0x03c
+#define	ADLN_PADCFGLOCK		0x098
+#define	ADLN_HOSTSW_OWN		0x0bc
+#define	ADLN_GPI_IS		0x10c
+#define	ADLN_GPI_IE		0x12c
+#define	ADLN_RXINV		(1U << 23)
+#define	ADLN_RXEV_MASK		(3U << 25)
+#define	ADLN_RXEV_EDGE		(1U << 25)
+#define	ADLN_PAD_ROUTES		(0xfU << 17)
+#define	ADLN_PAD_STATE		3U
+
+static int
+intelgpio_test_filter(void *arg)
+{
+	struct intelgpio_softc *sc = arg;
+	struct resource *regs = sc->sc_test_regs;
+	uint32_t pending;
+	int result;
+
+	INTELGPIO_LOCK(sc);
+	sc->sc_test_parent++;
+	pending = bus_read_4(regs, ADLN_GPI_IS) &
+	    bus_read_4(regs, ADLN_GPI_IE);
+	if (sc->sc_test_armed && (pending & ADLN_GPP_D3_BIT) != 0) {
+		bus_write_4(regs, ADLN_GPI_IS, ADLN_GPP_D3_BIT);
+		/* Flush the posted status clear before the parent is EOI'd. */
+		if (sc->sc_test_flush != 0)
+			(void)bus_read_4(regs, ADLN_GPI_IS);
+		sc->sc_test_count++;
+		result = sc->sc_test_delivery ? FILTER_SCHEDULE_THREAD :
+		    FILTER_HANDLED;
+		INTELGPIO_UNLOCK(sc);
+		return (result);
+	}
+	if (pending != 0)
+		sc->sc_test_other++;
+	else
+		sc->sc_test_empty++;
+	INTELGPIO_UNLOCK(sc);
+	return (FILTER_STRAY);
+}
+
+static void
+intelgpio_test_intr(void *arg)
+{
+	struct intelgpio_softc *sc = arg;
+
+	EVENTHANDLER_INVOKE(adln_gt911_irq, acpi_get_handle(sc->sc_dev));
+}
+
+static void
+intelgpio_test_query(void *arg, ACPI_HANDLE handle, bool *available)
+{
+	struct intelgpio_softc *sc = arg;
+
+	if (handle == acpi_get_handle(sc->sc_dev)) {
+		INTELGPIO_LOCK(sc);
+		*available = sc->sc_test_armed;
+		sc->sc_test_delivery = *available;
+		INTELGPIO_UNLOCK(sc);
+	}
+}
+
+static void
+intelgpio_test_stop(struct intelgpio_softc *sc)
+{
+	struct resource *regs = sc->sc_test_regs;
+	uint32_t cfg;
+
+	if (sc->sc_test_query != NULL) {
+		EVENTHANDLER_DEREGISTER(adln_gt911_query, sc->sc_test_query);
+		sc->sc_test_query = NULL;
+	}
+	if (sc->sc_test_armed) {
+		INTELGPIO_LOCK(sc);
+		bus_write_4(regs, ADLN_GPI_IE,
+		    bus_read_4(regs, ADLN_GPI_IE) & ~ADLN_GPP_D3_BIT);
+		bus_write_4(regs, ADLN_GPI_IS, ADLN_GPP_D3_BIT);
+		/* Complete both writes before tearing down the parent handler. */
+		(void)bus_read_4(regs, ADLN_GPI_IS);
+		sc->sc_test_armed = false;
+		cfg = bus_read_4(regs, sc->sc_test_pad);
+		/* Do not overwrite intervening firmware pad changes. */
+		if ((cfg & ~ADLN_PAD_STATE) == sc->sc_test_padcfg)
+			bus_write_4(regs, sc->sc_test_pad,
+			    sc->sc_test_saved_padcfg);
+		INTELGPIO_UNLOCK(sc);
+	}
+	if (sc->sc_test_cookie != NULL) {
+		bus_teardown_intr(sc->sc_dev, sc->sc_test_irq,
+		    sc->sc_test_cookie);
+		sc->sc_test_cookie = NULL;
+		EVENTHANDLER_INVOKE(adln_gt911_lost,
+		    acpi_get_handle(sc->sc_dev));
+	}
+	if (sc->sc_test_irq != NULL) {
+		bus_release_resource(sc->sc_dev, SYS_RES_IRQ, 0,
+		    sc->sc_test_irq);
+		sc->sc_test_irq = NULL;
+	}
+}
+
+static int
+intelgpio_test_start(struct intelgpio_softc *sc)
+{
+	device_t dev = sc->sc_dev;
+	struct resource *regs;
+	uint32_t cfg, own, host, lock;
+	int error, rid;
+
+	if (intelgpio_gpio_to_pad(sc, ADLN_GPP_D3, &regs,
+	    &sc->sc_test_pad, NULL) != 0 || regs == NULL ||
+	    regs != sc->sc_mem_res[1] || sc->sc_test_pad != 0xa70)
+		return (ENXIO);
+	sc->sc_test_regs = regs;
+	own = bus_read_4(regs, ADLN_PAD_OWN);
+	host = bus_read_4(regs, ADLN_HOSTSW_OWN);
+	lock = bus_read_4(regs, ADLN_PADCFGLOCK);
+	cfg = bus_read_4(regs, sc->sc_test_pad);
+	device_printf(dev, "GPP_D3 PADCFG0=%#x PAD_OWN=%#x HOSTSW_OWN=%#x LOCK=%#x\n",
+	    cfg, own, host, lock);
+
+	/* Do not borrow ACPI-owned, locked, or actively driven pads. */
+	if ((own & (0xfU << 12)) != 0 || (host & ADLN_GPP_D3_BIT) == 0 ||
+	    (lock & ADLN_GPP_D3_BIT) != 0 ||
+	    (cfg & INTELGPIO_PADCFG0_GPIOTXDIS) == 0)
+		return (EBUSY);
+	if ((bus_read_4(regs, ADLN_GPI_IE) & ADLN_GPP_D3_BIT) != 0)
+		return (EBUSY);
+
+	rid = 0;
+	sc->sc_test_irq = bus_alloc_resource_any(dev, SYS_RES_IRQ, &rid,
+	    RF_ACTIVE);
+	if (sc->sc_test_irq == NULL)
+		return (ENXIO);
+	if (rman_get_start(sc->sc_test_irq) != 14) {
+		error = ENXIO;
+		goto fail;
+	}
+	error = bus_setup_intr(dev, sc->sc_test_irq, INTR_TYPE_MISC | INTR_MPSAFE,
+	    intelgpio_test_filter, intelgpio_test_intr, sc,
+	    &sc->sc_test_cookie);
+	if (error != 0)
+		goto fail;
+
+	INTELGPIO_LOCK(sc);
+	sc->sc_test_count = 0;
+	sc->sc_test_parent = 0;
+	sc->sc_test_empty = 0;
+	sc->sc_test_other = 0;
+	sc->sc_test_flush = 1;
+	sc->sc_test_delivery = false;
+	sc->sc_test_saved_padcfg = cfg;
+	sc->sc_test_padcfg = (cfg & ~(INTELGPIO_PADCFG0_PMODE_MASK |
+	    INTELGPIO_PADCFG0_GPIORXDIS | ADLN_PAD_ROUTES | ADLN_RXEV_MASK |
+	    ADLN_PAD_STATE)) | ADLN_RXEV_EDGE | ADLN_RXINV;
+	bus_write_4(regs, sc->sc_test_pad, sc->sc_test_padcfg);
+	sc->sc_test_armed = true;
+	if ((bus_read_4(regs, sc->sc_test_pad) & ~ADLN_PAD_STATE) !=
+	    sc->sc_test_padcfg) {
+		bus_write_4(regs, sc->sc_test_pad, cfg);
+		sc->sc_test_armed = false;
+		INTELGPIO_UNLOCK(sc);
+		error = EIO;
+		goto fail;
+	}
+	bus_write_4(regs, ADLN_GPI_IS, ADLN_GPP_D3_BIT);
+	bus_write_4(regs, ADLN_GPI_IE,
+	    bus_read_4(regs, ADLN_GPI_IE) | ADLN_GPP_D3_BIT);
+	if ((bus_read_4(regs, ADLN_GPI_IE) & ADLN_GPP_D3_BIT) == 0) {
+		INTELGPIO_UNLOCK(sc);
+		error = EIO;
+		goto fail;
+	}
+	INTELGPIO_UNLOCK(sc);
+	sc->sc_test_query = EVENTHANDLER_REGISTER(adln_gt911_query,
+	    intelgpio_test_query, sc, EVENTHANDLER_PRI_ANY);
+	if (sc->sc_test_query == NULL) {
+		error = ENOMEM;
+		goto fail;
+	}
+	SYSCTL_ADD_ULONG(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "gpp_d3_falling", CTLFLAG_RD, &sc->sc_test_count,
+	    "GPP_D3 falling-edge interrupts");
+	SYSCTL_ADD_ULONG(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "gpp_d3_parent", CTLFLAG_RD, &sc->sc_test_parent,
+	    "Parent filter invocations");
+	SYSCTL_ADD_ULONG(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "gpp_d3_empty", CTLFLAG_RD, &sc->sc_test_empty,
+	    "Parent interrupts with no enabled GPP_D pending bits");
+	SYSCTL_ADD_ULONG(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "gpp_d3_other", CTLFLAG_RD, &sc->sc_test_other,
+	    "Parent interrupts with other GPP_D bits pending");
+	SYSCTL_ADD_INT(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "gpp_d3_ack_flush", CTLFLAG_RW, &sc->sc_test_flush, 0,
+	    "Read back GPI_IS after acknowledging GPP_D3");
+	device_printf(dev, "dispatching GPP_D3 falling edges on IRQ 14\n");
+	EVENTHANDLER_INVOKE(adln_gt911_ready, acpi_get_handle(dev));
+	return (0);
+
+fail:
+	intelgpio_test_stop(sc);
+	return (error);
+}
+
 static int
 intelgpio_detach(device_t dev)
 {
 	struct intelgpio_softc *sc;
-	int i;
+	int error, i;
 
 	sc = device_get_softc(dev);
 
-	if (sc->sc_busdev != NULL)
-		gpiobus_detach_bus(dev);
+	if (sc->sc_busdev != NULL) {
+		error = gpiobus_detach_bus(dev);
+		if (error != 0)
+			return (error);
+		sc->sc_busdev = NULL;
+	}
+	intelgpio_test_stop(sc);
 
 	for (i = 0; i < sc->sc_plat->ncommunities; i++) {
 		if (sc->sc_mem_res[i] != NULL)
@@ -348,7 +572,7 @@ intelgpio_attach(device_t dev, const struct intelgpio_platform *plat)
 {
 	struct intelgpio_softc *sc;
 	bool have_res;
-	int i;
+	int error, i, test;
 
 	sc = device_get_softc(dev);
 	sc->sc_dev = dev;
@@ -390,6 +614,14 @@ intelgpio_attach(device_t dev, const struct intelgpio_platform *plat)
 	}
 
 	bus_attach_children(dev);
+
+	if (plat->test_gpp_d3 && resource_int_value(device_get_name(dev),
+	    device_get_unit(dev), "test_gpp_d3", &test) == 0 && test != 0) {
+		error = intelgpio_test_start(sc);
+		if (error != 0)
+			device_printf(dev, "GPP_D3 IRQ test unavailable: %d\n",
+			    error);
+	}
 
 	return (0);
 }

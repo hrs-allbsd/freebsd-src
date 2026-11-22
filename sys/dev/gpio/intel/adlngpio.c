@@ -63,6 +63,7 @@ static const struct intelgpio_platform adln_platform = {
 	.ncommunities = nitems(adln_communities),
 	.hids = adln_hids,
 	.desc = "Intel Alder Lake-N GPIO",
+	.test_gpp_d3 = true,
 };
 
 static int

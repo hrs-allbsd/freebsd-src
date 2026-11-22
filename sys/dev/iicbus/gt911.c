@@ -7,21 +7,27 @@
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/endian.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/taskqueue.h>
 
 #include <contrib/dev/acpica/include/acpi.h>
 #include <dev/acpica/acpivar.h>
 #include <dev/evdev/evdev.h>
+#include <dev/gpio/intel/gt911_gpio.h>
 #include <dev/iicbus/iic.h>
 #include <dev/iicbus/iicbus.h>
 #include <dev/iicbus/iiconf.h>
 
 #define	GT911_CONFIG		0x8047
+#define	GT911_MODULE_SWITCH	0x804d
+#define	GT911_IRQ_MODE_MASK	0x03
+#define	GT911_IRQ_FALLING	0x01
 #define	GT911_PRODUCT		0x8140
 #define	GT911_REPORT		0x814e
 #define	GT911_READY		0x80
@@ -36,6 +42,14 @@ struct gt911_softc {
 	struct evdev_dev	*evdev;
 	struct mtx		lock;
 	struct timeout_task	poll;
+	ACPI_HANDLE		irq_source;
+	eventhandler_tag	irq_tag;
+	eventhandler_tag	irq_lost_tag;
+	eventhandler_tag	irq_ready_tag;
+	sbintime_t		irq_deadline;
+	u_long			irq_wakeups;
+	u_long			poll_reads;
+	bool			irq_mode;
 	bool			stopping;
 	bool			swap_xy;
 	bool			invert_x;
@@ -73,22 +87,26 @@ gt911_ack(device_t dev)
 	return (iicbus_transfer_excl(dev, &msg, 1, IIC_WAIT));
 }
 
-static void
+static int
 gt911_report(struct gt911_softc *sc)
 {
 	uint8_t buf[1 + GT911_MAX_CONTACTS * GT911_CONTACT_SIZE], *contact;
 	union evdev_mt_slot slots[GT911_MAX_CONTACTS];
 	unsigned int count, ids, i, x, y;
+	int error;
 
-	if (gt911_read(sc->dev, GT911_REPORT, buf,
-	    1 + sc->max_contacts * GT911_CONTACT_SIZE) != 0 ||
-	    (buf[0] & GT911_READY) == 0)
-		return;
-	if (gt911_ack(sc->dev) != 0)
-		return;
+	error = gt911_read(sc->dev, GT911_REPORT, buf,
+	    1 + sc->max_contacts * GT911_CONTACT_SIZE);
+	if (error != 0)
+		return (error);
+	if ((buf[0] & GT911_READY) == 0)
+		return (EAGAIN);
+	error = gt911_ack(sc->dev);
+	if (error != 0)
+		return (error);
 	count = buf[0] & GT911_ID_MASK;
 	if (count > sc->max_contacts)
-		return;
+		return (0);
 
 	ids = 0;
 	for (i = 0; i < count; i++) {
@@ -100,7 +118,7 @@ gt911_report(struct gt911_softc *sc)
 		};
 		if ((ids & (1U << slots[i].id)) != 0 ||
 		    slots[i].x >= sc->width || slots[i].y >= sc->height)
-			return;
+			return (0);
 		ids |= 1U << slots[i].id;
 
 		x = slots[i].x;
@@ -118,20 +136,98 @@ gt911_report(struct gt911_softc *sc)
 	for (i = 0; i < count; i++)
 		evdev_mt_push_slot(sc->evdev, slots[i].id, &slots[i]);
 	evdev_sync(sc->evdev);
+	return (0);
 }
 
 static void
 gt911_poll(void *context, int pending)
 {
 	struct gt911_softc *sc = context;
-
-	gt911_report(sc);
+	sbintime_t deadline;
+	int error;
 
 	mtx_lock(&sc->lock);
-	if (!sc->stopping)
-		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll,
-		    MAX(1, hz / GT911_POLL_HZ));
+	deadline = sc->irq_deadline;
+	if (!sc->irq_mode)
+		sc->poll_reads++;
 	mtx_unlock(&sc->lock);
+
+	error = gt911_report(sc);
+
+	mtx_lock(&sc->lock);
+	if (!sc->stopping) {
+		if (!sc->irq_mode)
+			taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll,
+			    MAX(1, hz / GT911_POLL_HZ));
+		else if (error != 0 && deadline == sc->irq_deadline &&
+		    sbinuptime() < deadline)
+			taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 1);
+	}
+	mtx_unlock(&sc->lock);
+}
+
+static void
+gt911_irq(void *arg, ACPI_HANDLE source)
+{
+	struct gt911_softc *sc = arg;
+
+	mtx_lock(&sc->lock);
+	if (!sc->stopping && sc->irq_mode && sc->irq_source == source) {
+		sc->irq_wakeups++;
+		sc->irq_deadline = sbinuptime() + 20 * SBT_1MS;
+		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 0);
+	}
+	mtx_unlock(&sc->lock);
+}
+
+static void
+gt911_irq_ready(void *arg, ACPI_HANDLE source)
+{
+	struct gt911_softc *sc = arg;
+	bool available;
+
+	mtx_lock(&sc->lock);
+	if (!sc->stopping && !sc->irq_mode && sc->irq_source == source) {
+		available = false;
+		EVENTHANDLER_INVOKE(adln_gt911_query, source, &available);
+		if (available) {
+			sc->irq_mode = true;
+			/* Drain a report already waiting at the handoff. */
+			sc->irq_deadline = sbinuptime() + 20 * SBT_1MS;
+			taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 0);
+		}
+	}
+	mtx_unlock(&sc->lock);
+}
+
+static void
+gt911_irq_lost(void *arg, ACPI_HANDLE source)
+{
+	struct gt911_softc *sc = arg;
+
+	mtx_lock(&sc->lock);
+	if (!sc->stopping && sc->irq_mode && sc->irq_source == source) {
+		sc->irq_mode = false;
+		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 0);
+	}
+	mtx_unlock(&sc->lock);
+}
+
+static ACPI_STATUS
+gt911_irq_resource(ACPI_RESOURCE *res, void *arg)
+{
+	struct gt911_softc *sc = arg;
+	ACPI_RESOURCE_GPIO *gpio;
+
+	if (res->Type != ACPI_RESOURCE_TYPE_GPIO)
+		return (AE_OK);
+	gpio = &res->Data.Gpio;
+	if (gpio->ConnectionType == ACPI_RESOURCE_GPIO_TYPE_INT &&
+	    gpio->PinTableLength == 1 && gpio->PinTable[0] == 195 &&
+	    gpio->ResourceSource.StringPtr != NULL)
+		AcpiGetHandle(ACPI_ROOT_OBJECT, gpio->ResourceSource.StringPtr,
+		    &sc->irq_source);
+	return (AE_OK);
 }
 
 static int
@@ -151,8 +247,9 @@ gt911_attach(device_t dev)
 {
 	struct gt911_softc *sc;
 	const char *name;
-	uint8_t config[6], id[6];
+	uint8_t config[6], id[6], module_switch;
 	int error, unit, value, xmax, ymax;
+	bool irq_mode, try_irq;
 
 	if (gt911_read(dev, GT911_PRODUCT, id, sizeof(id)) != 0 ||
 	    memcmp(id, "911", 4) != 0 ||
@@ -198,11 +295,53 @@ gt911_attach(device_t dev)
 		return (error);
 	}
 
+	try_irq = resource_int_value(name, unit, "try_irq", &value) == 0 &&
+	    value != 0;
+	if (try_irq) {
+		error = gt911_read(dev, GT911_MODULE_SWITCH, &module_switch,
+		    sizeof(module_switch));
+		if (error != 0) {
+			device_printf(dev,
+			    "cannot read interrupt mode (%d); polling\n", error);
+			try_irq = false;
+		} else if ((module_switch & GT911_IRQ_MODE_MASK) !=
+		    GT911_IRQ_FALLING) {
+			device_printf(dev,
+			    "interrupt mode %#x does not match falling edge; polling\n",
+			    module_switch & GT911_IRQ_MODE_MASK);
+			try_irq = false;
+		}
+	}
+
 	mtx_init(&sc->lock, device_get_nameunit(dev), NULL, MTX_DEF);
 	TIMEOUT_TASK_INIT(taskqueue_thread, &sc->poll, 0, gt911_poll, sc);
-	taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 1);
-	device_printf(dev, "firmware %#x, %ux%u, %u contacts (polled)\n",
-	    le16dec(&id[4]), sc->width, sc->height, sc->max_contacts);
+	if (try_irq && ACPI_SUCCESS(AcpiWalkResources(acpi_get_handle(dev),
+	    "_CRS", gt911_irq_resource, sc)) && sc->irq_source != NULL) {
+		sc->irq_tag = EVENTHANDLER_REGISTER(adln_gt911_irq, gt911_irq,
+		    sc, EVENTHANDLER_PRI_ANY);
+		sc->irq_lost_tag = EVENTHANDLER_REGISTER(adln_gt911_lost,
+		    gt911_irq_lost, sc, EVENTHANDLER_PRI_ANY);
+		if (sc->irq_tag != NULL && sc->irq_lost_tag != NULL) {
+			sc->irq_ready_tag = EVENTHANDLER_REGISTER(
+			    adln_gt911_ready, gt911_irq_ready, sc,
+			    EVENTHANDLER_PRI_ANY);
+			gt911_irq_ready(sc, sc->irq_source);
+		}
+	}
+	SYSCTL_ADD_ULONG(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "irq_wakeups", CTLFLAG_RD, &sc->irq_wakeups, "IRQ notifications");
+	SYSCTL_ADD_ULONG(device_get_sysctl_ctx(dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
+	    "poll_reads", CTLFLAG_RD, &sc->poll_reads, "Fallback poll reads");
+	mtx_lock(&sc->lock);
+	irq_mode = sc->irq_mode;
+	if (!irq_mode)
+		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 1);
+	mtx_unlock(&sc->lock);
+	device_printf(dev, "firmware %#x, %ux%u, %u contacts (%s)\n",
+	    le16dec(&id[4]), sc->width, sc->height, sc->max_contacts,
+	    irq_mode ? "interrupt driven" : "polled");
 	return (0);
 }
 
@@ -214,6 +353,12 @@ gt911_detach(device_t dev)
 	mtx_lock(&sc->lock);
 	sc->stopping = true;
 	mtx_unlock(&sc->lock);
+	if (sc->irq_ready_tag != NULL)
+		EVENTHANDLER_DEREGISTER(adln_gt911_ready, sc->irq_ready_tag);
+	if (sc->irq_tag != NULL)
+		EVENTHANDLER_DEREGISTER(adln_gt911_irq, sc->irq_tag);
+	if (sc->irq_lost_tag != NULL)
+		EVENTHANDLER_DEREGISTER(adln_gt911_lost, sc->irq_lost_tag);
 	taskqueue_cancel_timeout(taskqueue_thread, &sc->poll, NULL);
 	taskqueue_drain_timeout(taskqueue_thread, &sc->poll);
 	evdev_free(sc->evdev);
