@@ -1,4 +1,5 @@
 /*-
+ * Copyright (c) 2026 Hiroki Sato <hrs@FreeBSD.org>
  * Copyright (c) 2017 Hiroki Mori.  All rights reserved.
  * Copyright (c) 2017 Ian Lepore.  All rights reserved.
  *
@@ -39,11 +40,24 @@
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/module.h>
+#include <sys/rman.h>
+#include <sys/sx.h>
+#include <sys/sysctl.h>
+#include <sys/taskqueue.h>
+#ifdef INTRNG
+#include <sys/intr.h>
+#include <sys/interrupt.h>
+#include "pic_if.h"
+#endif
+
+#include <machine/atomic.h>
+#include <machine/resource.h>
 
 #if defined(FDT)
 #if !defined(__powerpc__)
 #include <dev/clk/clk.h>
 #endif
+#include <dev/fdt/fdt_intr.h>
 #include <dev/ofw/ofw_bus.h>
 #include <dev/ofw/ofw_bus_subr.h>
 #endif
@@ -78,6 +92,8 @@
 #define	 HYM8563_MONTH_CENTURY		(1 << 7)
 #define	HYM8563_YEAR		0x08
 
+#define	HYM8563_ALARM_MIN	0x09
+#define	 HYM8563_ALARM_IGNORE		(1 << 7)
 #define	HYM8563_CLKOUT		0x0D
 #define	 HYM8563_CLKOUT_ENABLE	(1 << 7)
 #define	 HYM8563_CLKOUT_32768	0
@@ -89,7 +105,23 @@
 struct hym8563_softc {
 	device_t			dev;
 	struct intr_config_hook		init_hook;
+	struct resource			*alarm_irq;
+	struct task			alarm_task;
+	void				*alarm_cookie;
+	int				alarm_rid;
+	u_int				alarm_fired;
+	u_int				alarm_irq_fault;
+	u_int				alarm_spurious;
+	bool				alarm_level;
+	bool				alarm_stopping;
+	bool				clock_registered;
 };
+
+/* Opt in to alarm interrupt support. */
+static int hym8563_alarm_probe;
+TUNABLE_INT("hw.hym8563.alarm_probe", &hym8563_alarm_probe);
+static struct sx hym8563_alarm_lock;
+SX_SYSINIT(hym8563_alarm, &hym8563_alarm_lock, "hym8563 alarm");
 
 #if defined(FDT)
 #if !defined(__powerpc__)
@@ -384,6 +416,158 @@ hym8563_settime(device_t dev, struct timespec *ts)
 	return (rv != 0 ? rv : restart_error);
 }
 
+static int
+hym8563_alarm_irq_type(device_t dev)
+{
+#ifdef FDT
+	phandle_t node, parent;
+	pcell_t intr[2];
+
+	node = ofw_bus_get_node(dev);
+	if (node <= 0 || OF_hasprop(node, "interrupts-extended"))
+		return (0);
+	parent = OF_node_from_xref(ofw_bus_find_iparent(node));
+	if (parent > 0 &&
+	    ofw_bus_node_is_compatible(parent, "rockchip,gpio-bank") &&
+	    OF_getproplen(node, "interrupts") == sizeof(intr) &&
+	    OF_getencprop(node, "interrupts", intr, sizeof(intr)) ==
+	    sizeof(intr))
+		return (intr[1]);
+#endif
+	return (0);
+}
+
+static int
+hym8563_alarm_ack(struct hym8563_softc *sc, uint8_t ctrl)
+{
+
+	/* AF is cleared by writing zero; preserve a timer flag or enable. */
+	ctrl = (ctrl & (HYM8563_CTRL2_TI_TP | HYM8563_CTRL2_TIE)) |
+	    HYM8563_CTRL2_TF;
+	return (hym8563_write_1(sc->dev, HYM8563_CTRL2, ctrl));
+}
+
+static void
+hym8563_alarm_task(void *arg, int pending)
+{
+	struct hym8563_softc *sc = arg;
+	uint8_t ctrl;
+	int error;
+
+	sx_xlock(&hym8563_alarm_lock);
+	if (sc->alarm_stopping) {
+		sx_xunlock(&hym8563_alarm_lock);
+		return;
+	}
+	error = hym8563_read_1(sc->dev, HYM8563_CTRL2, &ctrl);
+	if (error == 0 && (ctrl & HYM8563_CTRL2_AF) != 0) {
+		sc->alarm_spurious = 0;
+		error = hym8563_alarm_ack(sc, ctrl);
+		if (error == 0)
+			atomic_add_int(&sc->alarm_fired, 1);
+	} else if (error == 0 &&
+	    (sc->alarm_level || ++sc->alarm_spurious >= 2))
+		error = EIO;
+#ifdef INTRNG
+	if (sc->alarm_level && error == 0) {
+		struct intr_irqsrc *isrc;
+
+		isrc = intr_handler_source(sc->alarm_cookie);
+		PIC_ENABLE_INTR(isrc->isrc_dev, isrc);
+	}
+#endif
+	if (error != 0) {
+		atomic_store_rel_int(&sc->alarm_irq_fault, 1);
+		device_printf(sc->dev, "Cannot acknowledge alarm: %d\n", error);
+	}
+	sx_xunlock(&hym8563_alarm_lock);
+}
+
+static void
+hym8563_alarm_intr(void *arg)
+{
+	struct hym8563_softc *sc = arg;
+
+	taskqueue_enqueue(taskqueue_thread, &sc->alarm_task);
+}
+
+#ifdef INTRNG
+static int
+hym8563_alarm_filter(void *arg)
+{
+	struct hym8563_softc *sc = arg;
+	struct intr_irqsrc *isrc;
+
+	/* Keep a level source masked until the RTC's AF is acknowledged. */
+	if (sc->alarm_cookie == NULL)
+		return (FILTER_STRAY);
+	isrc = intr_handler_source(sc->alarm_cookie);
+	PIC_DISABLE_INTR(isrc->isrc_dev, isrc);
+	/*
+	 * The Rockchip GPIO PIC clears INTEN when disabled.  Its
+	 * post-ithread hook only unmasks, so INTEN stays clear.
+	 */
+	return (FILTER_SCHEDULE_THREAD);
+}
+#endif
+
+static int
+hym8563_alarm_minutes(SYSCTL_HANDLER_ARGS)
+{
+	struct hym8563_softc *sc = arg1;
+	struct timespec target;
+	struct bcd_clocktime bct;
+	uint8_t ctrl, alarm[4];
+	int error, minutes = 0;
+
+	error = sysctl_handle_int(oidp, &minutes, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (minutes < 0 || minutes > 59)
+		return (EINVAL);
+
+	sx_xlock(&hym8563_alarm_lock);
+	if (sc->alarm_stopping ||
+	    (minutes != 0 && atomic_load_acq_int(&sc->alarm_irq_fault) != 0)) {
+		error = EBUSY;
+		goto out;
+	}
+	if (minutes != 0) {
+		error = hym8563_gettime(sc->dev, &target);
+		if (error != 0)
+			goto out;
+		target.tv_sec = target.tv_sec - target.tv_sec % 60 +
+		    60 * minutes;
+		clock_ts_to_bcd(&target, &bct, false);
+	}
+	error = hym8563_read_1(sc->dev, HYM8563_CTRL2, &ctrl);
+	if (error != 0)
+		goto out;
+
+	/* A zero clears AF; a one preserves TF even if it just asserted. */
+	ctrl = (ctrl & (HYM8563_CTRL2_TI_TP | HYM8563_CTRL2_TIE)) |
+	    HYM8563_CTRL2_TF;
+	error = hym8563_write_1(sc->dev, HYM8563_CTRL2, ctrl);
+	if (error != 0)
+		goto out;
+
+	memset(alarm, HYM8563_ALARM_IGNORE, sizeof(alarm));
+	if (minutes != 0) {
+		alarm[0] = bct.min;
+		alarm[1] = bct.hour;
+	}
+	error = hym8563_write_buf(sc->dev, HYM8563_ALARM_MIN, alarm,
+	    sizeof(alarm));
+	if (error == 0) {
+		if (minutes != 0)
+			ctrl |= HYM8563_CTRL2_AIE;
+		error = hym8563_write_1(sc->dev, HYM8563_CTRL2, ctrl);
+	}
+out:
+	sx_xunlock(&hym8563_alarm_lock);
+	return (error);
+}
+
 static void
 hym8563_init(void *arg)
 {
@@ -392,33 +576,79 @@ hym8563_init(void *arg)
 	int rv;
 
 	sc = (struct hym8563_softc*)arg;
-	config_intrhook_disestablish(&sc->init_hook);
 
 	/* Clear CTL1 register (stop and test bits) */
 	rv = hym8563_write_1(sc->dev, HYM8563_CTRL1, 0);
 	if (rv != 0) {
 		device_printf(sc->dev, "Cannot init CTRL1 register: %d\n", rv);
-		return;
+		goto done;
 	}
 
 	/* Disable interrupts and alarms */
 	rv = hym8563_read_1(sc->dev, HYM8563_CTRL2, &reg);
 	if (rv != 0) {
 		device_printf(sc->dev, "Cannot read CTRL2 register: %d\n", rv);
-		return;
+		goto done;
 	}
 	rv = hym8563_write_1(sc->dev, HYM8563_CTRL2, 0);
 	if (rv != 0) {
 		device_printf(sc->dev, "Cannot write CTRL2 register: %d\n", rv);
-		return;
+		goto done;
 	}
 
 	/*
 	 * Register as a system realtime clock.
 	 */
 	clock_register_flags(sc->dev, 1000000, 0);
+	sc->clock_registered = true;
 	clock_schedule(sc->dev, 1);
-	return;
+	if (hym8563_alarm_probe == 2) {
+		int irq_type = hym8563_alarm_irq_type(sc->dev);
+		driver_filter_t *filter = NULL;
+
+		TASK_INIT(&sc->alarm_task, 0, hym8563_alarm_task, sc);
+#ifdef INTRNG
+		if (irq_type == FDT_INTR_LEVEL_LOW) {
+			sc->alarm_level = true;
+			filter = hym8563_alarm_filter;
+		}
+#endif
+		if (irq_type == FDT_INTR_EDGE_FALLING || sc->alarm_level)
+			sc->alarm_irq = bus_alloc_resource_any(sc->dev,
+			    SYS_RES_IRQ, &sc->alarm_rid, RF_ACTIVE);
+		if (sc->alarm_irq != NULL) {
+			rv = bus_setup_intr(sc->dev, sc->alarm_irq,
+			    INTR_TYPE_MISC | INTR_MPSAFE, filter,
+			    hym8563_alarm_intr, sc, &sc->alarm_cookie);
+			if (rv != 0) {
+				bus_release_resource(sc->dev, SYS_RES_IRQ,
+				    sc->alarm_rid, sc->alarm_irq);
+				sc->alarm_irq = NULL;
+				sc->alarm_cookie = NULL;
+			}
+		}
+		if (sc->alarm_cookie == NULL)
+			device_printf(sc->dev, "Alarm IRQ unavailable; polling AF\n");
+		else {
+			device_printf(sc->dev, "Alarm IRQ enabled for diagnostics\n");
+			SYSCTL_ADD_UINT(device_get_sysctl_ctx(sc->dev),
+			    SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev)),
+			    OID_AUTO, "alarm_fired", CTLFLAG_RD, &sc->alarm_fired,
+			    0, "Number of acknowledged alarm interrupts");
+			SYSCTL_ADD_UINT(device_get_sysctl_ctx(sc->dev),
+			    SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev)),
+			    OID_AUTO, "alarm_irq_fault", CTLFLAG_RD,
+			    &sc->alarm_irq_fault, 0, "Alarm acknowledge failed");
+		}
+	}
+	if (sc->alarm_cookie != NULL)
+		SYSCTL_ADD_PROC(device_get_sysctl_ctx(sc->dev),
+		    SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev)), OID_AUTO,
+		    "alarm_minutes", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
+		    sc, 0, hym8563_alarm_minutes, "I",
+		    "Arm a minute/hour alarm in 1-59 minutes; 0 clears it");
+done:
+	config_intrhook_disestablish(&sc->init_hook);
 }
 
 static int
@@ -444,7 +674,6 @@ hym8563_attach(device_t dev)
 
 	sc = device_get_softc(dev);
 	sc->dev = dev;
-
 #if defined(FDT) && !defined(__powerpc__)
 	if (hym8563_attach_clocks(sc) != 0)
 		return(ENXIO);
@@ -465,8 +694,29 @@ hym8563_attach(device_t dev)
 static int
 hym8563_detach(device_t dev)
 {
+	struct hym8563_softc *sc = device_get_softc(dev);
+	uint8_t ctrl;
+	int error;
 
-	clock_unregister(dev);
+	config_intrhook_drain(&sc->init_hook);
+	sx_xlock(&hym8563_alarm_lock);
+	sc->alarm_stopping = true;
+	if (sc->alarm_irq != NULL) {
+		error = hym8563_read_1(dev, HYM8563_CTRL2, &ctrl);
+		if (error == 0)
+			error = hym8563_alarm_ack(sc, ctrl);
+		if (error != 0)
+			device_printf(dev, "Cannot disarm alarm IRQ: %d\n", error);
+	}
+	sx_xunlock(&hym8563_alarm_lock);
+	if (sc->alarm_irq != NULL) {
+		bus_teardown_intr(dev, sc->alarm_irq, sc->alarm_cookie);
+		taskqueue_drain(taskqueue_thread, &sc->alarm_task);
+		bus_release_resource(dev, SYS_RES_IRQ, sc->alarm_rid,
+		    sc->alarm_irq);
+	}
+	if (sc->clock_registered)
+		clock_unregister(dev);
 	return (0);
 }
 
