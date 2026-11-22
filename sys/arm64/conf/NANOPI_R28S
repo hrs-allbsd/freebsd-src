@@ -47,6 +47,7 @@ device hym8563
 device gpiokeys
 device rkrng
 device rk3528_tsadc
+device rk3528_saradc
 device rk3528_otp_trim
 device rk3528_wdt
 device rk3528_usb2phy

@@ -155,6 +155,14 @@
 		};
 	};
 
+	adc_vref: regulator-adc-vref {
+		compatible = "regulator-fixed";
+		regulator-name = "saradc-avdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
 	pinctrl: pinctrl {
 		compatible = "rockchip,rk3528-pinctrl";
 		rockchip,grf = <&ioc>;
@@ -505,7 +513,7 @@
 			resets = <&cru 523>;
 			reset-names = "saradc-apb";
 			#io-channel-cells = <1>;
-			status = "disabled";
+			vref-supply = <&adc_vref>;
 		};
 
 		usb2phy: usb2-phy@ffdf0000 {
