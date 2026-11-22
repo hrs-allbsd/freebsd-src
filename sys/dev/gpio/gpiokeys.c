@@ -314,9 +314,19 @@ gpiokeys_attach_key(struct gpiokeys_softc *sc, phandle_t node,
 	else if ((OF_getprop(node, "linux,code", &prop, sizeof(prop))) > 0) {
 		code = fdt32_to_cpu(prop);
 		key->keycode = gpiokey_map_linux_code(code);
-		if (key->keycode == GPIOKEY_NONE)
-			device_printf(sc->sc_dev, "<%s> failed to map linux,code value 0x%x\n",
-			    key_name, code);
+		if (key->keycode == GPIOKEY_NONE) {
+#ifdef EVDEV_SUPPORT
+			if (code > KEY_RESERVED && code <= KEY_MAX) {
+				if (bootverbose)
+					device_printf(sc->sc_dev,
+					    "<%s> evdev only, code 0x%x\n",
+					    key_name, code);
+			} else
+#endif
+				device_printf(sc->sc_dev,
+				    "<%s> failed to map linux,code value 0x%x\n",
+				    key_name, code);
+		}
 #ifdef EVDEV_SUPPORT
 		key->evcode = code;
 		evdev_support_key(sc->sc_evdev, code);
