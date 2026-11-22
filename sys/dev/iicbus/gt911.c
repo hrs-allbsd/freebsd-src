@@ -51,6 +51,7 @@ struct gt911_softc {
 	u_long			poll_reads;
 	bool			irq_mode;
 	bool			stopping;
+	bool			suspended;
 	bool			swap_xy;
 	bool			invert_x;
 	bool			invert_y;
@@ -147,6 +148,10 @@ gt911_poll(void *context, int pending)
 	int error;
 
 	mtx_lock(&sc->lock);
+	if (sc->stopping || sc->suspended) {
+		mtx_unlock(&sc->lock);
+		return;
+	}
 	deadline = sc->irq_deadline;
 	if (!sc->irq_mode)
 		sc->poll_reads++;
@@ -155,7 +160,7 @@ gt911_poll(void *context, int pending)
 	error = gt911_report(sc);
 
 	mtx_lock(&sc->lock);
-	if (!sc->stopping) {
+	if (!sc->stopping && !sc->suspended) {
 		if (!sc->irq_mode)
 			taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll,
 			    MAX(1, hz / GT911_POLL_HZ));
@@ -172,7 +177,8 @@ gt911_irq(void *arg, ACPI_HANDLE source)
 	struct gt911_softc *sc = arg;
 
 	mtx_lock(&sc->lock);
-	if (!sc->stopping && sc->irq_mode && sc->irq_source == source) {
+	if (!sc->stopping && !sc->suspended && sc->irq_mode &&
+	    sc->irq_source == source) {
 		sc->irq_wakeups++;
 		sc->irq_deadline = sbinuptime() + 20 * SBT_1MS;
 		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 0);
@@ -187,7 +193,8 @@ gt911_irq_ready(void *arg, ACPI_HANDLE source)
 	bool available;
 
 	mtx_lock(&sc->lock);
-	if (!sc->stopping && !sc->irq_mode && sc->irq_source == source) {
+	if (!sc->stopping && !sc->suspended && !sc->irq_mode &&
+	    sc->irq_source == source) {
 		available = false;
 		EVENTHANDLER_INVOKE(adln_gt911_query, source, &available);
 		if (available) {
@@ -206,7 +213,8 @@ gt911_irq_lost(void *arg, ACPI_HANDLE source)
 	struct gt911_softc *sc = arg;
 
 	mtx_lock(&sc->lock);
-	if (!sc->stopping && sc->irq_mode && sc->irq_source == source) {
+	if (!sc->stopping && !sc->suspended && sc->irq_mode &&
+	    sc->irq_source == source) {
 		sc->irq_mode = false;
 		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 0);
 	}
@@ -366,10 +374,43 @@ gt911_detach(device_t dev)
 	return (0);
 }
 
+static int
+gt911_suspend(device_t dev)
+{
+	struct gt911_softc *sc = device_get_softc(dev);
+
+	mtx_lock(&sc->lock);
+	sc->suspended = true;
+	sc->irq_mode = false;
+	mtx_unlock(&sc->lock);
+	taskqueue_cancel_timeout(taskqueue_thread, &sc->poll, NULL);
+	taskqueue_drain_timeout(taskqueue_thread, &sc->poll);
+	return (0);
+}
+
+static int
+gt911_resume(device_t dev)
+{
+	struct gt911_softc *sc = device_get_softc(dev);
+
+	mtx_lock(&sc->lock);
+	sc->suspended = false;
+	mtx_unlock(&sc->lock);
+	if (sc->irq_tag != NULL && sc->irq_lost_tag != NULL)
+		gt911_irq_ready(sc, sc->irq_source);
+	mtx_lock(&sc->lock);
+	if (!sc->irq_mode)
+		taskqueue_enqueue_timeout(taskqueue_thread, &sc->poll, 1);
+	mtx_unlock(&sc->lock);
+	return (0);
+}
+
 static device_method_t gt911_methods[] = {
 	DEVMETHOD(device_probe,		gt911_probe),
 	DEVMETHOD(device_attach,	gt911_attach),
 	DEVMETHOD(device_detach,	gt911_detach),
+	DEVMETHOD(device_suspend,	gt911_suspend),
+	DEVMETHOD(device_resume,	gt911_resume),
 	DEVMETHOD_END
 };
 

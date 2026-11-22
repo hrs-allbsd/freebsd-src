@@ -434,6 +434,30 @@ intelgpio_test_stop(struct intelgpio_softc *sc)
 }
 
 static int
+intelgpio_test_arm_locked(struct intelgpio_softc *sc)
+{
+	struct resource *regs = sc->sc_test_regs;
+	uint32_t cfg, enable;
+
+	cfg = bus_read_4(regs, sc->sc_test_pad);
+	enable = bus_read_4(regs, ADLN_GPI_IE);
+	bus_write_4(regs, sc->sc_test_pad, sc->sc_test_padcfg);
+	if ((bus_read_4(regs, sc->sc_test_pad) & ~ADLN_PAD_STATE) !=
+	    sc->sc_test_padcfg) {
+		bus_write_4(regs, sc->sc_test_pad, cfg);
+		return (EIO);
+	}
+	bus_write_4(regs, ADLN_GPI_IS, ADLN_GPP_D3_BIT);
+	bus_write_4(regs, ADLN_GPI_IE, enable | ADLN_GPP_D3_BIT);
+	if ((bus_read_4(regs, ADLN_GPI_IE) & ADLN_GPP_D3_BIT) == 0) {
+		bus_write_4(regs, sc->sc_test_pad, cfg);
+		return (EIO);
+	}
+	sc->sc_test_armed = true;
+	return (0);
+}
+
+static int
 intelgpio_test_start(struct intelgpio_softc *sc)
 {
 	device_t dev = sc->sc_dev;
@@ -487,25 +511,10 @@ intelgpio_test_start(struct intelgpio_softc *sc)
 	sc->sc_test_padcfg = (cfg & ~(INTELGPIO_PADCFG0_PMODE_MASK |
 	    INTELGPIO_PADCFG0_GPIORXDIS | ADLN_PAD_ROUTES | ADLN_RXEV_MASK |
 	    ADLN_PAD_STATE)) | ADLN_RXEV_EDGE | ADLN_RXINV;
-	bus_write_4(regs, sc->sc_test_pad, sc->sc_test_padcfg);
-	sc->sc_test_armed = true;
-	if ((bus_read_4(regs, sc->sc_test_pad) & ~ADLN_PAD_STATE) !=
-	    sc->sc_test_padcfg) {
-		bus_write_4(regs, sc->sc_test_pad, cfg);
-		sc->sc_test_armed = false;
-		INTELGPIO_UNLOCK(sc);
-		error = EIO;
-		goto fail;
-	}
-	bus_write_4(regs, ADLN_GPI_IS, ADLN_GPP_D3_BIT);
-	bus_write_4(regs, ADLN_GPI_IE,
-	    bus_read_4(regs, ADLN_GPI_IE) | ADLN_GPP_D3_BIT);
-	if ((bus_read_4(regs, ADLN_GPI_IE) & ADLN_GPP_D3_BIT) == 0) {
-		INTELGPIO_UNLOCK(sc);
-		error = EIO;
-		goto fail;
-	}
+	error = intelgpio_test_arm_locked(sc);
 	INTELGPIO_UNLOCK(sc);
+	if (error != 0)
+		goto fail;
 	sc->sc_test_query = EVENTHANDLER_REGISTER(adln_gt911_query,
 	    intelgpio_test_query, sc, EVENTHANDLER_PRI_ANY);
 	if (sc->sc_test_query == NULL) {
@@ -627,8 +636,63 @@ intelgpio_attach(device_t dev, const struct intelgpio_platform *plat)
 }
 
 
+static int
+intelgpio_suspend(device_t dev)
+{
+	struct intelgpio_softc *sc = device_get_softc(dev);
+	struct resource *regs;
+	int error;
+
+	error = bus_generic_suspend(dev);
+	if (error != 0 || sc->sc_test_cookie == NULL)
+		return (error);
+	regs = sc->sc_test_regs;
+	INTELGPIO_LOCK(sc);
+	sc->sc_test_armed = false;
+	bus_write_4(regs, ADLN_GPI_IE,
+	    bus_read_4(regs, ADLN_GPI_IE) & ~ADLN_GPP_D3_BIT);
+	bus_write_4(regs, ADLN_GPI_IS, ADLN_GPP_D3_BIT);
+	(void)bus_read_4(regs, ADLN_GPI_IS);
+	INTELGPIO_UNLOCK(sc);
+	return (0);
+}
+
+static int
+intelgpio_resume(device_t dev)
+{
+	struct intelgpio_softc *sc = device_get_softc(dev);
+	struct resource *regs;
+	int error;
+
+	if (sc->sc_test_cookie != NULL) {
+		regs = sc->sc_test_regs;
+		INTELGPIO_LOCK(sc);
+		if ((bus_read_4(regs, ADLN_PAD_OWN) & (0xfU << 12)) != 0 ||
+		    (bus_read_4(regs, ADLN_HOSTSW_OWN) & ADLN_GPP_D3_BIT) == 0 ||
+		    (bus_read_4(regs, ADLN_PADCFGLOCK) & ADLN_GPP_D3_BIT) != 0 ||
+		    (bus_read_4(regs, sc->sc_test_pad) &
+		    INTELGPIO_PADCFG0_GPIOTXDIS) == 0)
+			error = EBUSY;
+		else
+			error = intelgpio_test_arm_locked(sc);
+		INTELGPIO_UNLOCK(sc);
+		if (error != 0) {
+			device_printf(dev, "cannot restore GPP_D3 IRQ: %d\n",
+			    error);
+			intelgpio_test_stop(sc);
+		} else {
+			device_printf(dev, "restored GPP_D3 IRQ on resume\n");
+			EVENTHANDLER_INVOKE(adln_gt911_ready,
+			    acpi_get_handle(dev));
+		}
+	}
+	return (bus_generic_resume(dev));
+}
+
 static device_method_t intelgpio_methods[] = {
 	DEVMETHOD(device_detach, intelgpio_detach),
+	DEVMETHOD(device_suspend, intelgpio_suspend),
+	DEVMETHOD(device_resume, intelgpio_resume),
 
 	DEVMETHOD(gpio_get_bus, intelgpio_get_bus),
 	DEVMETHOD(gpio_pin_max, intelgpio_pin_max),
