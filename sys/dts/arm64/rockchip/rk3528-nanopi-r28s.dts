@@ -671,6 +671,8 @@
 			freebsd,sd-vqmmc-gpios = <&gpio4 14 GPIO_ACTIVE_LOW>;
 			rockchip,grf = <&grf>;
 			sd-uhs-sdr104;
+			freebsd,use-idmac;
+			freebsd,idmac-guard;
 			fifo-depth = <256>;
 			bus-width = <4>;
 			max-frequency = <150000000>;
