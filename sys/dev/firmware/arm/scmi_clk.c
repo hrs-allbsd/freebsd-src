@@ -79,7 +79,8 @@ scmi_clk_get_rate(struct scmi_clk_softc *sc, int clk_id, uint64_t *rate)
 }
 
 static int
-scmi_clk_set_rate(struct scmi_clk_softc *sc, int clk_id, uint64_t rate)
+scmi_clk_set_rate(struct scmi_clk_softc *sc, int clk_id, uint64_t rate,
+    uint32_t round)
 {
 	struct scmi_clk_rate_set_in *in;
 	void *out;
@@ -91,7 +92,7 @@ scmi_clk_set_rate(struct scmi_clk_softc *sc, int clk_id, uint64_t rate)
 		return (ENXIO);
 
 	in->clock_id = clk_id;
-	in->flags = SCMI_CLK_RATE_ROUND_CLOSEST;
+	in->flags = round;
 	in->rate_lsb = (uint32_t)rate;
 	in->rate_msb = (uint32_t)(rate >> 32);
 
@@ -155,15 +156,29 @@ scmi_clknode_set_freq(struct clknode *clk, uint64_t fin, uint64_t *fout,
 {
 	struct scmi_clknode_softc *clk_sc;
 	struct scmi_clk_softc *sc;
+	uint32_t round;
+
+	/* A rate query cannot predict what the firmware would select. */
+	if ((flags & CLK_SET_DRYRUN) != 0)
+		return (EOPNOTSUPP);
 
 	clk_sc = clknode_get_softc(clk);
 	sc = device_get_softc(clk_sc->dev);
 
-	scmi_clk_set_rate(sc, clk_sc->clock_id, *fout);
+	switch (CLK_SET_ROUND(flags)) {
+	case CLK_SET_ROUND_DOWN:
+		round = SCMI_CLK_RATE_ROUND_DOWN;
+		break;
+	case CLK_SET_ROUND_UP:
+		round = SCMI_CLK_RATE_ROUND_UP;
+		break;
+	default:
+		round = SCMI_CLK_RATE_ROUND_CLOSEST;
+		break;
+	}
 
 	*stop = 1;
-
-	return (0);
+	return (scmi_clk_set_rate(sc, clk_sc->clock_id, *fout, round));
 }
 
 static int
