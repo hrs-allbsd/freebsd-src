@@ -234,32 +234,27 @@ cpufreq_dt_set(device_t dev, const struct cf_setting *set)
 	DPRINTF(dev, "Setting clk to %ju\n", opp->freq);
 	error = clk_set_freq(sc->clk, opp->freq, CLK_SET_ROUND_DOWN);
 	if (error != 0) {
-		DPRINTF(dev, "Failed, backout\n");
-		/* Restore previous voltage (best effort) */
-		if (CPUFREQ_DT_HAVE_REGULATOR(sc))
-			error = regulator_set_voltage(sc->reg,
-			    copp->uvolt_min,
-			    copp->uvolt_max);
-		return (ENXIO);
+		/* The provider may have changed the clock before failing. */
+		return (error);
 	}
+
+	error = clk_get_freq(sc->clk, &freq);
+	if (error != 0)
+		return (error);
+	cpufreq_dt_notify(dev, freq);
+	if (freq > opp->freq)
+		return (ERANGE);
 
 	if (CPUFREQ_DT_HAVE_REGULATOR(sc) && (uvolt > opp->uvolt_target)) {
 		DPRINTF(dev, "Changing regulator from %u to %u\n",
 		    uvolt, opp->uvolt_target);
-		error = regulator_set_voltage(sc->reg,
-		    opp->uvolt_min,
+		error = regulator_set_voltage(sc->reg, opp->uvolt_min,
 		    opp->uvolt_max);
 		if (error != 0) {
-			DPRINTF(dev, "Failed to switch regulator to %d\n",
-			    opp->uvolt_target);
-			/* Restore previous CPU frequency (best effort) */
-			(void)clk_set_freq(sc->clk, copp->freq, 0);
-			return (ENXIO);
+			/* A failed voltage change may have lowered the rail. */
+			return (error);
 		}
 	}
-
-	if (clk_get_freq(sc->clk, &freq) == 0)
-		cpufreq_dt_notify(dev, freq);
 
 	return (0);
 }
