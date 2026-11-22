@@ -919,6 +919,29 @@ dwmmc_attach(device_t dev)
 	WRITE4(sc, SDMMC_CTRL, SDMMC_CTRL_INT_ENABLE);
 
 	/*
+	 * A card left initialized by firmware can reject S18R until its
+	 * supply is cycled.  Establish a fresh power-on state before CMD0.
+	 */
+	if (sc->set_signal_voltage != NULL &&
+	    sc->mmc_helper.vmmc_supply != NULL) {
+		regulator_t supply = sc->mmc_helper.vmmc_supply;
+		int status;
+
+		error = regulator_enable(supply);
+		if (error == 0)
+			error = regulator_disable(supply);
+		if (error == 0)
+			error = regulator_status(supply, &status);
+		if (error == 0 && status != REGULATOR_STATUS_ENABLED)
+			DELAY(10000);
+		else {
+			device_printf(dev, "could not cycle SD card power; "
+			    "disabling 1.8 V signaling\n");
+			sc->host.caps &= ~MMC_CAP_SIGNALING_180;
+		}
+	}
+
+	/*
 	 * Schedule a card detection as we won't get an interrupt
 	 * if the card is inserted when we attach
 	 */
