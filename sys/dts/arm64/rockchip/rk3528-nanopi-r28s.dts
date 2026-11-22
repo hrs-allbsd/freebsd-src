@@ -290,6 +290,11 @@
 			    <1 31 1 &pull_none>;
 		};
 
+		sd_cd_pins: sd-cd-pins {
+			/* GPIO2_A6 is the SDMMC card-detect input. */
+			rockchip,pins = <2 6 1 &pull_up>;
+		};
+
 		sd_pins: sd-pins {
 			rockchip,pins = <2 0 1 &pull_up_drv2>,
 			    <2 1 1 &pull_up_drv2>, <2 2 1 &pull_up_drv2>,
@@ -642,7 +647,7 @@
 			clocks = <&cru HCLK_SDMMC0>, <&cru CCLK_SRC_SDMMC0>;
 			clock-names = "biu", "ciu";
 			pinctrl-names = "default";
-			pinctrl-0 = <&sd_pins>;
+			pinctrl-0 = <&sd_pins &sd_cd_pins>;
 			fifo-depth = <256>;
 			bus-width = <4>;
 			max-frequency = <25000000>;
