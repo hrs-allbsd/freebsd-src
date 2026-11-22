@@ -275,6 +275,17 @@ strdup_list(const char **names, int num)
 	return (outptr);
 }
 
+static void
+clknode_invalidate_cache(struct clknode *clknode)
+{
+	struct clknode *entry;
+
+	CLK_TOPO_XASSERT();
+	clknode->freq = 0;
+	TAILQ_FOREACH(entry, &(clknode->children), sibling_link)
+		clknode_invalidate_cache(entry);
+}
+
 /*
  * Recompute the cached frequency for this node and all its children.
  */
@@ -289,12 +300,7 @@ clknode_refresh_cache(struct clknode *clknode, uint64_t freq)
 	/* Compute generated frequency. */
 	rv = CLKNODE_RECALC_FREQ(clknode, &freq);
 	if (rv != 0) {
-		 /* XXX If an error happens while refreshing children
-		  * this leaves the world in a  partially-updated state.
-		  * Panic for now.
-		  */
-		panic("clknode_refresh_cache failed for '%s'\n",
-		    clknode->name);
+		clknode_invalidate_cache(clknode);
 		return (rv);
 	}
 	/* Refresh cache for this node. */
@@ -303,8 +309,10 @@ clknode_refresh_cache(struct clknode *clknode, uint64_t freq)
 	/* Refresh cache for all children. */
 	TAILQ_FOREACH(entry, &(clknode->children), sibling_link) {
 		rv = clknode_refresh_cache(entry, freq);
-		if (rv != 0)
+		if (rv != 0) {
+			clknode_invalidate_cache(clknode);
 			return (rv);
+		}
 	}
 	return (0);
 }
@@ -1029,10 +1037,11 @@ _clknode_set_freq(struct clknode *clknode, uint64_t *freq, int flags,
 				rv = clknode_get_freq(clknode->parent,
 				    &parent_freq);
 				if (rv != 0) {
+					clknode_invalidate_cache(clknode);
 					return (rv);
 				}
 			}
-			clknode_refresh_cache(clknode, parent_freq);
+			rv = clknode_refresh_cache(clknode, parent_freq);
 		}
 	} else if (clknode->parent != NULL) {
 		/* Nothing changed, pass request to parent. */
