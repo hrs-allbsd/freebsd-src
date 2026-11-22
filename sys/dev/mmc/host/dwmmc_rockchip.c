@@ -46,6 +46,8 @@
 
 #include <sys/gpio.h>
 #include <dev/gpio/gpiobusvar.h>
+#include <dev/syscon/syscon.h>
+#include "syscon_if.h"
 #include <dev/mmc/host/dwmmc_var.h>
 #include <dev/mmc/host/dwmmc_reg.h>
 #include <dev/mmc/host/dwmmc_clock.h>
@@ -118,6 +120,78 @@ rockchip_dwmmc_probe(device_t dev)
 }
 
 #ifndef MMCCAM
+#define RK3528_SDMMC_SAMPLE	0x60028
+#define RK3528_PHASE_STEP	15
+#define RK3528_PHASE_POINTS	(360 / RK3528_PHASE_STEP)
+
+static int
+rk3528_sd_tuning_probe(struct dwmmc_softc *sc, uint64_t rate, unsigned phase)
+{
+	/* The 64-byte, four-bit tuning block specified for SD CMD19. */
+	static const char pattern[] =
+	    "\xff\x0f\xff\x00\xff\xcc\xc3\xcc\xc3\x3c\xcc\xff\xfe\xff\xfe\xef"
+	    "\xff\xdf\xff\xdd\xff\xfb\xff\xfb\xbf\xff\x7f\xff\x77\xf7\xbd\xef"
+	    "\xff\xf0\xff\xf0\x0f\xfc\xcc\x3c\xcc\x33\xcc\xcf\xff\xef\xff\xee"
+	    "\xff\xfd\xff\xfd\xdf\xff\xbf\xff\xbb\xff\xf7\xff\xf7\x7f\x7b\xde";
+	uint32_t block[16], taps, value;
+	int error;
+
+	/* Model the fine-delay element as 60 ps. */
+	taps = MIN(((phase % 90) * 10000000000ULL + rate * 108) /
+	    (rate * 216), 255);
+	value = phase / 90 | (taps << 2) | (taps != 0 ? 1 << 10 : 0);
+	error = SYSCON_WRITE_4(sc->tuning_grf, RK3528_SDMMC_SAMPLE,
+	    (0x7ffu << 17) | (value << 1));
+	if (error != 0)
+		return (EIO);
+	error = dwmmc_read_tuning_block(sc, block);
+	if (error != 0)
+		return (error);
+	return (memcmp(block, pattern, sizeof(block)) == 0 ? 0 : EILSEQ);
+}
+
+static int
+rk3528_sd_tune(struct dwmmc_softc *sc)
+{
+	bool good[RK3528_PHASE_POINTS];
+	unsigned best, length, run, phase;
+	uint64_t rate;
+	int error;
+
+	if (clk_get_freq(sc->ciu, &rate) != 0 || rate < 2)
+		return (EIO);
+	rate /= 2;
+	for (unsigned i = 0; i < nitems(good); i++) {
+		error = rk3528_sd_tuning_probe(sc, rate, i * RK3528_PHASE_STEP);
+		if (error != 0 && error != EILSEQ && error != ETIMEDOUT)
+			return (error);
+		good[i] = error == 0;
+	}
+	best = length = 0;
+	for (unsigned i = 0; i < nitems(good); i++) {
+		for (run = 0; run < nitems(good) &&
+		    good[(i + run) % nitems(good)]; run++)
+			;
+		if (run > length) {
+			best = i;
+			length = run;
+		}
+	}
+	if (length == 0)
+		return (EIO);
+	phase = length == nitems(good) ? 90 :
+	    (best + (length - 1) / 2) % nitems(good) * RK3528_PHASE_STEP;
+	for (int i = 0; i < 3; i++) {
+		error = rk3528_sd_tuning_probe(sc, rate, phase);
+		if (error != 0)
+			return (error);
+	}
+	if (bootverbose)
+		device_printf(sc->dev, "CMD19 sample phase %u, %u passing points\n",
+		    phase, length);
+	return (0);
+}
+
 static int
 rk3528_sd_signal_voltage(struct dwmmc_softc *sc, bool low_voltage)
 {
@@ -162,6 +236,9 @@ rockchip_dwmmc_attach(device_t dev)
 			return (rc);
 		}
 		sc->set_signal_voltage = rk3528_sd_signal_voltage;
+		if (syscon_get_by_ofw_property(dev, 0, "rockchip,grf",
+		    &sc->tuning_grf) == 0)
+			sc->tune = rk3528_sd_tune;
 	}
 #endif
 	sc->update_ios = &dwmmc_rockchip_update_ios;

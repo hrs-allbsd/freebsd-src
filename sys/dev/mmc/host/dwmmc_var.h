@@ -87,6 +87,8 @@ struct dwmmc_softc {
 	struct timeout_task	card_delayed_task;/* Card insert delayed task */
 
 	struct gpiobus_pin	*signal_gpio;
+	struct syscon		*tuning_grf;
+	int			(*tune)(struct dwmmc_softc *sc);
 	int			(*set_signal_voltage)(struct dwmmc_softc *, bool);
 	int			(*update_ios)(struct dwmmc_softc *sc, struct mmc_ios *ios);
 
@@ -118,5 +120,9 @@ DECLARE_CLASS(dwmmc_driver);
 
 int dwmmc_attach(device_t);
 int dwmmc_detach(device_t);
+
+#ifndef MMCCAM
+int dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block);
+#endif
 
 #endif

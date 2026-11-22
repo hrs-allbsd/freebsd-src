@@ -916,6 +916,9 @@ mmc_set_timing(struct mmc_softc *sc, struct mmc_ivars *ivar,
 		case bus_timing_hs:
 			value = SD_SWITCH_HS_MODE;
 			break;
+		case bus_timing_uhs_sdr104:
+			value = SD_SWITCH_SDR104_MODE;
+			break;
 		default:
 			return (MMC_ERR_INVALID);
 		}
@@ -963,6 +966,10 @@ static int
 mmc_set_vccq(struct mmc_softc *sc, struct mmc_ivars *ivar,
     enum mmc_bus_timing timing)
 {
+
+	/* The SD signal voltage is selected during ACMD41/CMD11. */
+	if (mmcbr_get_mode(sc->dev) == mode_sd)
+		return (MMC_ERR_NONE);
 
 	if (isset(&ivar->vccq_120, timing))
 		mmcbr_set_vccq(sc->dev, vccq_120);
@@ -1712,6 +1719,12 @@ mmc_discover_cards(struct mmc_softc *sc)
 					setbit(&ivar->timings, bus_timing_hs);
 					ivar->hs_tran_speed = SD_HS_MAX;
 				}
+				if (err == MMC_ERR_NONE &&
+				    mmcbr_get_vccq(sc->dev) == vccq_180 &&
+				    (ivar->scr.bus_widths & SD_SCR_BUS_WIDTH_4) != 0 &&
+				    (switch_res[13] &
+				    (1 << SD_SWITCH_SDR104_MODE)) != 0)
+					setbit(&ivar->timings, bus_timing_uhs_sdr104);
 			}
 
 			/*
@@ -2115,21 +2128,26 @@ mmc_go_discovery(struct mmc_softc *sc)
 		    device_has_property(device_get_parent(dev),
 		    "freebsd,sd-vqmmc-gpios"))
 			request |= MMC_OCR_S18R;
+		mmcbr_set_vccq(dev, vccq_330);
 		err = mmc_send_app_op_cond(sc, request, &response);
-		if (err == MMC_ERR_NONE && (request & response & MMC_OCR_S18R) &&
-		    mmc_wait_for_cmd(dev, dev, &cmd, 0) != MMC_ERR_NONE) {
-			device_printf(dev, "1.8 V switch failed; retrying at 3.3 V\n");
-			if (mmc_power_down(sc) != 0) {
-				device_printf(dev, "Could not power-cycle SD card\n");
-				return;
+		if (err == MMC_ERR_NONE && (request & response & MMC_OCR_S18R)) {
+			if (mmc_wait_for_cmd(dev, dev, &cmd, 0) == MMC_ERR_NONE)
+				mmcbr_set_vccq(dev, vccq_180);
+			else {
+				device_printf(dev,
+				    "1.8 V switch failed; retrying at 3.3 V\n");
+				if (mmc_power_down(sc) != 0) {
+					device_printf(dev, "Could not power-cycle SD card\n");
+					return;
+				}
+				mmc_ms_delay(10);
+				mmc_power_up(sc);
+				mmcbr_set_bus_mode(dev, pushpull);
+				mmc_idle_cards(sc);
+				(void)mmc_send_if_cond(sc, 1);
+				err = mmc_send_app_op_cond(sc,
+				    request & ~MMC_OCR_S18R, NULL);
 			}
-			mmc_ms_delay(10);
-			mmc_power_up(sc);
-			mmcbr_set_bus_mode(dev, pushpull);
-			mmc_idle_cards(sc);
-			(void)mmc_send_if_cond(sc, 1);
-			err = mmc_send_app_op_cond(sc, request & ~MMC_OCR_S18R,
-			    NULL);
 		}
 		if (err != MMC_ERR_NONE) {
 			mmc_power_down(sc);
@@ -2142,7 +2160,10 @@ mmc_go_discovery(struct mmc_softc *sc)
 
 	mmcbr_set_bus_mode(dev, pushpull);
 	mmcbr_update_ios(dev);
-	mmc_calculate_clock(sc);
+	if (mmc_calculate_clock(sc) < 0) {
+		(void)mmc_delete_cards(sc, false);
+		mmc_power_down(sc);
+	}
 }
 
 static int
@@ -2221,7 +2242,13 @@ mmc_calculate_clock(struct mmc_softc *sc)
 			}
 		}
 
-		if (timing == bus_timing_mmc_hs200) {	/* includes HS400 */
+		if (timing == bus_timing_uhs_sdr104) {
+			if (mmc_set_card_bus_width(sc, ivar, timing) != MMC_ERR_NONE)
+				return (-EIO);
+			mmcbr_set_bus_width(dev, bus_width_4);
+			if (mmcbr_update_ios(dev) != 0)
+				return (-EIO);
+		} else if (timing == bus_timing_mmc_hs200) {	/* includes HS400 */
 			/* Set bus width (required for initial tuning). */
 			if (mmc_set_card_bus_width(sc, ivar, timing) !=
 			    MMC_ERR_NONE) {
@@ -2246,6 +2273,8 @@ mmc_calculate_clock(struct mmc_softc *sc)
 			device_printf(dev, "Card at relative address %d "
 			    "failed to set %s timing\n", rca,
 			    mmc_timing_to_string(timing));
+			if (timing == bus_timing_uhs_sdr104)
+				return (-EIO);
 			continue;
 		}
 
@@ -2272,7 +2301,8 @@ mmc_calculate_clock(struct mmc_softc *sc)
 clock:
 		/* Set clock (must be done before initial tuning). */
 		mmcbr_set_clock(dev, max_dtr);
-		mmcbr_update_ios(dev);
+		if (mmcbr_update_ios(dev) != 0 && timing == bus_timing_uhs_sdr104)
+			return (-EIO);
 
 		/*
 		 * Don't call into the bridge driver for timings definitely
@@ -2286,6 +2316,8 @@ clock:
 		if (mmcbr_tune(dev, hs400) != 0) {
 			device_printf(dev, "Card at relative address %d "
 			    "failed to execute initial tuning\n", rca);
+			if (timing == bus_timing_uhs_sdr104)
+				return (-EIO);
 			continue;
 		}
 

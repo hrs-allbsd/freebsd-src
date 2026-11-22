@@ -615,6 +615,8 @@ parse_fdt(struct dwmmc_softc *sc)
 	sc->host.host_ocr = MMC_OCR_320_330 | MMC_OCR_330_340;
 	sc->host.caps = MMC_CAP_HSPEED | MMC_CAP_SIGNALING_330;
 	mmc_fdt_parse(sc->dev, node, &sc->mmc_helper, &sc->host);
+	if (sc->set_signal_voltage != NULL && sc->tune == NULL)
+		sc->host.caps &= ~MMC_CAP_UHS_SDR104;
 
 	/* fifo-depth */
 	if ((len = OF_getproplen(node, "fifo-depth")) > 0) {
@@ -1122,9 +1124,9 @@ dwmmc_update_ios(device_t brdev, device_t reqdev)
 	if (sc->update_ios)
 		ret = sc->update_ios(sc, ios);
 
-	dwmmc_setup_bus(sc, ios->clock);
-
-	return (ret);
+	if (ret != 0)
+		return (ret);
+	return (dwmmc_setup_bus(sc, ios->clock));
 }
 
 /* The callout runs with sc_mtx held. */
@@ -1653,6 +1655,69 @@ dwmmc_sd_voltage_switch(struct dwmmc_softc *sc, struct mmc_command *cmd)
 	return (MMC_ERR_NONE);
 }
 
+/*
+ * CMD19 returns 64 bytes.  Read this block through the FIFO so that an
+ * expected CRC error during the sweep does not fault the data DMA path.
+ */
+int
+dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block)
+{
+	const uint32_t errors = DWMMC_ERR_FLAGS | SDMMC_INTMASK_HTO |
+	    SDMMC_INTMASK_FRUN;
+	const uint32_t done = SDMMC_INTMASK_DTO | SDMMC_INTMASK_CMD_DONE;
+	const uint32_t events = errors | done | SDMMC_INTMASK_RXDR;
+	uint32_t pending;
+	int error, words;
+
+	DWMMC_LOCK(sc);
+	if (sc->curcmd != NULL || sc->dma_active || sc->dma_fault) {
+		DWMMC_UNLOCK(sc);
+		return (EBUSY);
+	}
+	WRITE4(sc, SDMMC_RINTSTS, events);
+	WRITE4(sc, SDMMC_TMOUT, 0xffffffff);
+	WRITE4(sc, SDMMC_BLKSIZ, 64);
+	WRITE4(sc, SDMMC_BYTCNT, 64);
+	WRITE4(sc, SDMMC_CMDARG, 0);
+	wmb();
+	WRITE4(sc, SDMMC_CMD, MMC_SEND_TUNING_BLOCK | SDMMC_CMD_START |
+	    SDMMC_CMD_USE_HOLD_REG | SDMMC_CMD_RESP_EXP | SDMMC_CMD_RESP_CRC |
+	    SDMMC_CMD_DATA_EXP);
+	error = ETIMEDOUT;
+	words = 0;
+	for (int i = 0; i < 500; i++) {
+		pending = READ4(sc, SDMMC_RINTSTS);
+		if ((pending & errors) != 0) {
+			error = EILSEQ;
+			break;
+		}
+		while (words < 16 &&
+		    (READ4(sc, SDMMC_STATUS) & SDMMC_STATUS_FIFO_EMPTY) == 0)
+			block[words++] = READ4(sc, SDMMC_DATA);
+		if (words == 16 && (pending & done) == done) {
+			error = R1_STATUS(READ4(sc, SDMMC_RESP0)) != 0 ?
+			    EILSEQ : 0;
+			break;
+		}
+		DELAY(10);
+	}
+	WRITE4(sc, SDMMC_RINTSTS, events);
+	if (error != 0 && dwmmc_ctrl_reset(sc, SDMMC_CTRL_FIFO_RESET) != 0)
+		error = EIO;
+	DWMMC_UNLOCK(sc);
+	return (error);
+}
+
+static int
+dwmmc_tune(device_t brdev, device_t reqdev, bool hs400)
+{
+	struct dwmmc_softc *sc = device_get_softc(brdev);
+
+	if (sc->tune != NULL && sc->host.ios.timing == bus_timing_uhs_sdr104)
+		return (sc->tune(sc));
+	return (0);
+}
+
 static int
 dwmmc_request(device_t brdev, device_t reqdev, struct mmc_request *req)
 {
@@ -1994,6 +2059,7 @@ static device_method_t dwmmc_methods[] = {
 	/* mmcbr_if */
 	DEVMETHOD(mmcbr_update_ios,	dwmmc_update_ios),
 	DEVMETHOD(mmcbr_request,	dwmmc_request),
+	DEVMETHOD(mmcbr_tune,		dwmmc_tune),
 	DEVMETHOD(mmcbr_get_ro,		dwmmc_get_ro),
 	DEVMETHOD(mmcbr_acquire_host,	dwmmc_acquire_host),
 	DEVMETHOD(mmcbr_release_host,	dwmmc_release_host),

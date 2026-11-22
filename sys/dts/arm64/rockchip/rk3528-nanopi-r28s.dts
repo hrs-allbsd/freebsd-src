@@ -669,9 +669,11 @@
 			pinctrl-0 = <&sd_pins &sd_cd_pins &sd_vqmmc_pins>;
 			vmmc-supply = <&sd_vcc>;
 			freebsd,sd-vqmmc-gpios = <&gpio4 14 GPIO_ACTIVE_LOW>;
+			rockchip,grf = <&grf>;
+			sd-uhs-sdr104;
 			fifo-depth = <256>;
 			bus-width = <4>;
-			max-frequency = <25000000>;
+			max-frequency = <150000000>;
 			disable-wp;
 			status = "okay";
 		};
