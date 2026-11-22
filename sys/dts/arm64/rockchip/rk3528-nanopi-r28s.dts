@@ -4,7 +4,7 @@
  *
  * Base board description: memory, CPUs, interrupt controller and console.
  * UART0 retains a 24 MHz early-console clock and firmware reset state.
- * The SD card uses the firmware-enabled, always-on 3.3 V supply.
+ * The SD card supply and signal voltage are controlled by GPIOs.
  */
 
 /dts-v1/;
@@ -155,6 +155,17 @@
 		};
 	};
 
+	sd_vcc: regulator-sd-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio4 1 GPIO_ACTIVE_LOW>;
+		startup-delay-us = <10000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sd_vcc_pins>;
+	};
+
 	adc_vref: regulator-adc-vref {
 		compatible = "regulator-fixed";
 		regulator-name = "saradc-avdd";
@@ -288,6 +299,14 @@
 			    <1 26 1 &pull_up>, <1 27 1 &pull_up>,
 			    <1 28 1 &pull_up>, <1 29 1 &pull_none>,
 			    <1 31 1 &pull_none>;
+		};
+
+		sd_vcc_pins: sd-vcc-pins {
+			rockchip,pins = <4 1 0 &pull_none>;
+		};
+
+		sd_vqmmc_pins: sd-vqmmc-pins {
+			rockchip,pins = <4 14 0 &pull_up>;
 		};
 
 		sd_cd_pins: sd-cd-pins {
@@ -647,7 +666,9 @@
 			clocks = <&cru HCLK_SDMMC0>, <&cru CCLK_SRC_SDMMC0>;
 			clock-names = "biu", "ciu";
 			pinctrl-names = "default";
-			pinctrl-0 = <&sd_pins &sd_cd_pins>;
+			pinctrl-0 = <&sd_pins &sd_cd_pins &sd_vqmmc_pins>;
+			vmmc-supply = <&sd_vcc>;
+			freebsd,sd-vqmmc-gpios = <&gpio4 14 GPIO_ACTIVE_LOW>;
 			fifo-depth = <256>;
 			bus-width = <4>;
 			max-frequency = <25000000>;

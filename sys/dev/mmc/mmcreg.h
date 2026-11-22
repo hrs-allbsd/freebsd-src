@@ -231,6 +231,7 @@ struct mmc_request {
 #define	MMC_SELECT_CARD		7
 #define	MMC_DESELECT_CARD	7
 #define	MMC_SEND_EXT_CSD	8
+#define	SD_VOLTAGE_SWITCH	11
 #define	SD_SEND_IF_COND		8
 #define	MMC_SEND_CSD		9
 #define	MMC_SEND_CID		10

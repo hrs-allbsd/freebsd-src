@@ -191,7 +191,7 @@ static bool mmc_host_timing(device_t dev, enum mmc_bus_timing timing);
 static void mmc_idle_cards(struct mmc_softc *sc);
 static void mmc_ms_delay(int ms);
 static void mmc_log_card(device_t dev, struct mmc_ivars *ivar, int newcard);
-static void mmc_power_down(struct mmc_softc *sc);
+static int mmc_power_down(struct mmc_softc *sc);
 static void mmc_power_up(struct mmc_softc *sc);
 static void mmc_rescan_cards(struct mmc_softc *sc);
 static int mmc_retune(device_t busdev, device_t dev, bool reset);
@@ -682,7 +682,7 @@ mmc_power_up(struct mmc_softc *sc)
 	mmc_ms_delay(2);
 }
 
-static void
+static int
 mmc_power_down(struct mmc_softc *sc)
 {
 	device_t dev = sc->dev;
@@ -693,7 +693,7 @@ mmc_power_down(struct mmc_softc *sc)
 	mmcbr_set_power_mode(dev, power_off);
 	mmcbr_set_clock(dev, 0);
 	mmcbr_set_timing(dev, bus_timing_normal);
-	mmcbr_update_ios(dev);
+	return (mmcbr_update_ios(dev));
 }
 
 static int
@@ -2102,9 +2102,39 @@ mmc_go_discovery(struct mmc_softc *sc)
 	 * Reselect the cards after we've idled them above.
 	 */
 	if (mmcbr_get_mode(dev) == mode_sd) {
+		struct mmc_command cmd = {
+			.opcode = SD_VOLTAGE_SWITCH,
+			.flags = MMC_RSP_R1 | MMC_CMD_AC,
+		};
+		uint32_t request, response;
+
 		err = mmc_send_if_cond(sc, 1);
-		mmc_send_app_op_cond(sc,
-		    (err ? 0 : MMC_OCR_CCS) | mmcbr_get_ocr(dev), NULL);
+		request = (err ? 0 : MMC_OCR_CCS) | mmcbr_get_ocr(dev);
+		if (err == MMC_ERR_NONE &&
+		    (mmcbr_get_caps(dev) & MMC_CAP_SIGNALING_180) != 0 &&
+		    device_has_property(device_get_parent(dev),
+		    "freebsd,sd-vqmmc-gpios"))
+			request |= MMC_OCR_S18R;
+		err = mmc_send_app_op_cond(sc, request, &response);
+		if (err == MMC_ERR_NONE && (request & response & MMC_OCR_S18R) &&
+		    mmc_wait_for_cmd(dev, dev, &cmd, 0) != MMC_ERR_NONE) {
+			device_printf(dev, "1.8 V switch failed; retrying at 3.3 V\n");
+			if (mmc_power_down(sc) != 0) {
+				device_printf(dev, "Could not power-cycle SD card\n");
+				return;
+			}
+			mmc_ms_delay(10);
+			mmc_power_up(sc);
+			mmcbr_set_bus_mode(dev, pushpull);
+			mmc_idle_cards(sc);
+			(void)mmc_send_if_cond(sc, 1);
+			err = mmc_send_app_op_cond(sc, request & ~MMC_OCR_S18R,
+			    NULL);
+		}
+		if (err != MMC_ERR_NONE) {
+			mmc_power_down(sc);
+			return;
+		}
 	} else
 		mmc_send_op_cond(sc, MMC_OCR_CCS | mmcbr_get_ocr(dev), NULL);
 	mmc_discover_cards(sc);

@@ -44,6 +44,8 @@
 
 #include <dev/clk/clk.h>
 
+#include <sys/gpio.h>
+#include <dev/gpio/gpiobusvar.h>
 #include <dev/mmc/host/dwmmc_var.h>
 #include <dev/mmc/host/dwmmc_reg.h>
 #include <dev/mmc/host/dwmmc_clock.h>
@@ -115,6 +117,14 @@ rockchip_dwmmc_probe(device_t dev)
 	return (BUS_PROBE_VENDOR);
 }
 
+#ifndef MMCCAM
+static int
+rk3528_sd_signal_voltage(struct dwmmc_softc *sc, bool low_voltage)
+{
+	return (gpio_pin_set_active(sc->signal_gpio, low_voltage));
+}
+#endif
+
 static int
 rockchip_dwmmc_attach(device_t dev)
 {
@@ -137,8 +147,30 @@ rockchip_dwmmc_attach(device_t dev)
 		break;
 	}
 
+#ifndef MMCCAM
+	if (type == RK3528 && OF_hasprop(ofw_bus_get_node(dev),
+	    "freebsd,sd-vqmmc-gpios")) {
+		rc = gpio_pin_get_by_ofw_property(dev, ofw_bus_get_node(dev),
+		    "freebsd,sd-vqmmc-gpios", &sc->signal_gpio);
+		if (rc != 0)
+			return (rc);
+		rc = gpio_pin_set_active(sc->signal_gpio, false);
+		if (rc == 0)
+			rc = gpio_pin_setflags(sc->signal_gpio, GPIO_PIN_OUTPUT);
+		if (rc != 0) {
+			gpio_pin_release(sc->signal_gpio);
+			return (rc);
+		}
+		sc->set_signal_voltage = rk3528_sd_signal_voltage;
+	}
+#endif
 	sc->update_ios = &dwmmc_rockchip_update_ios;
 	rc = dwmmc_attach(dev);
+	if (rc != 0 && sc->signal_gpio != NULL) {
+		gpio_pin_release(sc->signal_gpio);
+		sc->signal_gpio = NULL;
+	}
+
 	if (rc == 0 && type == RK3528)
 		SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 		    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
@@ -183,11 +215,25 @@ dwmmc_rockchip_update_ios(struct dwmmc_softc *sc, struct mmc_ios *ios)
 	return (0);
 }
 
+static int
+rockchip_dwmmc_detach(device_t dev)
+{
+	struct dwmmc_softc *sc = device_get_softc(dev);
+	int error;
+
+	error = dwmmc_detach(dev);
+	if (error == 0 && sc->signal_gpio != NULL) {
+		gpio_pin_release(sc->signal_gpio);
+		sc->signal_gpio = NULL;
+	}
+	return (error);
+}
+
 static device_method_t rockchip_dwmmc_methods[] = {
 	/* bus interface */
 	DEVMETHOD(device_probe, rockchip_dwmmc_probe),
 	DEVMETHOD(device_attach, rockchip_dwmmc_attach),
-	DEVMETHOD(device_detach, dwmmc_detach),
+	DEVMETHOD(device_detach, rockchip_dwmmc_detach),
 
 	DEVMETHOD_END
 };

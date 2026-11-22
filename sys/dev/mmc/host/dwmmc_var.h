@@ -86,6 +86,8 @@ struct dwmmc_softc {
 	struct task		card_task;	/* Card presence check task */
 	struct timeout_task	card_delayed_task;/* Card insert delayed task */
 
+	struct gpiobus_pin	*signal_gpio;
+	int			(*set_signal_voltage)(struct dwmmc_softc *, bool);
 	int			(*update_ios)(struct dwmmc_softc *sc, struct mmc_ios *ios);
 
 	bus_dma_tag_t		desc_tag;

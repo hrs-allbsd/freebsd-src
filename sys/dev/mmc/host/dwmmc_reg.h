@@ -76,6 +76,7 @@
 #define	 SDMMC_CMD_UPD_CLK_ONLY	(1 << 21)	/* Update clk only */
 #define	 SDMMC_CMD_SEND_INIT	(1 << 15)	/* Send initialization */
 #define	 SDMMC_CMD_STOP_ABORT	(1 << 14)	/* stop current data transfer */
+#define	 SDMMC_CMD_VOLT_SWITCH	(1u << 28)
 #define	 SDMMC_CMD_WAIT_PRVDATA	(1 << 13)	/* Wait for prev data transfer completion */
 #define	 SDMMC_CMD_SEND_ASTOP	(1 << 12)	/* Send stop command at end of data tx/rx */
 #define	 SDMMC_CMD_MODE_STREAM	(1 << 11)	/* Stream data transfer */
@@ -107,6 +108,7 @@
 #define	SDMMC_VERID		0x6C	/* Version ID Register */
 #define	SDMMC_HCON		0x70	/* Hardware Configuration Register */
 #define	SDMMC_UHS_REG		0x74	/* UHS-1 Register */
+#define	 SDMMC_UHS_REG_18V	(1 << 0)
 #define	 SDMMC_UHS_REG_DDR	(1 << 16) /* DDR mode */
 #define	SDMMC_RST_N		0x78	/* Hardware Reset Register */
 #define	SDMMC_BMOD		0x80	/* Bus Mode Register */

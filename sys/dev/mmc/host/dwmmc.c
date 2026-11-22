@@ -719,7 +719,7 @@ parse_fdt(struct dwmmc_softc *sc)
 	}
 
 	/* Enable regulators */
-	if (sc->vmmc != NULL) {
+	if (sc->vmmc != NULL && sc->set_signal_voltage == NULL) {
 		error = regulator_enable(sc->vmmc);
 		if (error != 0) {
 			device_printf(sc->dev, "Cannot enable vmmc regulator\n");
@@ -733,6 +733,10 @@ parse_fdt(struct dwmmc_softc *sc)
 			goto fail;
 		}
 	}
+
+	if (sc->set_signal_voltage != NULL &&
+	    sc->mmc_helper.vmmc_supply != NULL)
+		sc->host.caps |= MMC_CAP_SIGNALING_180;
 
 	/* Take dwmmc out of reset */
 	if (sc->hwreset != NULL) {
@@ -973,7 +977,9 @@ dwmmc_detach(device_t dev)
 	if (sc->ciu != NULL && clk_disable(sc->ciu) != 0)
 			device_printf(sc->dev, "cannot disable ciu clock\n");
 
-	if (sc->vmmc && regulator_disable(sc->vmmc) != 0)
+	if (sc->set_signal_voltage != NULL)
+		mmc_fdt_set_power(&sc->mmc_helper, power_off);
+	else if (sc->vmmc && regulator_disable(sc->vmmc) != 0)
 		device_printf(sc->dev, "Cannot disable vmmc regulator\n");
 	if (sc->vqmmc && regulator_disable(sc->vqmmc) != 0)
 		device_printf(sc->dev, "Cannot disable vqmmc regulator\n");
@@ -1045,7 +1051,7 @@ dwmmc_update_ios(device_t brdev, device_t reqdev)
 	struct dwmmc_softc *sc;
 	struct mmc_ios *ios;
 	uint32_t reg;
-	int ret = 0;
+	int ret = 0, supply_status;
 
 	sc = device_get_softc(brdev);
 	ios = &sc->host.ios;
@@ -1064,7 +1070,32 @@ dwmmc_update_ios(device_t brdev, device_t reqdev)
 		break;
 	}
 
+	if (ios->power_mode == power_off && sc->set_signal_voltage != NULL) {
+		/* DAT0 can remain low after an incomplete CMD11. */
+		WRITE4(sc, SDMMC_CLKENA, 0);
+		WRITE4(sc, SDMMC_CMD, SDMMC_CMD_UPD_CLK_ONLY | SDMMC_CMD_START);
+		for (int i = 0; i < 1000; i++) {
+			if ((READ4(sc, SDMMC_CMD) & SDMMC_CMD_START) == 0)
+				break;
+			DELAY(1);
+		}
+	}
 	mmc_fdt_set_power(&sc->mmc_helper, ios->power_mode);
+		if (ios->power_mode == power_off && sc->set_signal_voltage != NULL &&
+	    sc->mmc_helper.vmmc_supply != NULL) {
+		ret = regulator_status(sc->mmc_helper.vmmc_supply, &supply_status);
+		if (ret != 0)
+			return (ret);
+		if (supply_status == REGULATOR_STATUS_ENABLED)
+			return (EIO);
+		DELAY(1000);
+		WRITE4(sc, SDMMC_UHS_REG,
+		    READ4(sc, SDMMC_UHS_REG) & ~SDMMC_UHS_REG_18V);
+		ret = sc->set_signal_voltage(sc, false);
+		if (ret != 0)
+			return (ret);
+	}
+
 
 	if (ios->bus_width == bus_width_8)
 		WRITE4(sc, SDMMC_CTYPE, SDMMC_CTYPE_8BIT);
@@ -1555,6 +1586,74 @@ dwmmc_next_operation(struct dwmmc_softc *sc)
 
 #ifndef MMCCAM
 static int
+dwmmc_sd_update_clock(struct dwmmc_softc *sc, uint32_t enable,
+    uint32_t flags)
+{
+	WRITE4(sc, SDMMC_CLKENA, enable);
+	WRITE4(sc, SDMMC_CMD, SDMMC_CMD_UPD_CLK_ONLY | SDMMC_CMD_START | flags);
+	for (int i = 0; i < 1000; i++) {
+		if ((READ4(sc, SDMMC_CMD) & SDMMC_CMD_START) == 0)
+			return (0);
+		DELAY(1);
+	}
+	return (ETIMEDOUT);
+}
+
+static int
+dwmmc_sd_voltage_switch(struct dwmmc_softc *sc, struct mmc_command *cmd)
+{
+	const uint32_t errors = DWMMC_CMD_ERR_FLAGS | SDMMC_INTMASK_HLE;
+	const uint32_t events = errors | SDMMC_INTMASK_HTO;
+	const uint32_t update = SDMMC_CMD_VOLT_SWITCH | SDMMC_CMD_WAIT_PRVDATA;
+	uint32_t pending;
+	int error;
+
+	DWMMC_ASSERT_LOCKED(sc);
+	if (sc->set_signal_voltage == NULL)
+		return (MMC_ERR_INVALID);
+	if (dwmmc_sd_update_clock(sc, SDMMC_CLKENA_CCLK_EN, 0) != 0)
+		return (MMC_ERR_TIMEOUT);
+
+	/* Bit 10 reports the voltage switch event during CMD11. */
+	WRITE4(sc, SDMMC_RINTSTS, events | SDMMC_INTMASK_CMD_DONE);
+	WRITE4(sc, SDMMC_CMDARG, 0);
+	wmb();
+	WRITE4(sc, SDMMC_CMD, SD_VOLTAGE_SWITCH | SDMMC_CMD_VOLT_SWITCH |
+	    SDMMC_CMD_RESP_EXP | SDMMC_CMD_RESP_CRC | SDMMC_CMD_USE_HOLD_REG |
+	    SDMMC_CMD_START);
+	for (int i = 0; i < 2000; i++) {
+		pending = READ4(sc, SDMMC_RINTSTS);
+		if (pending & events)
+			break;
+		DELAY(10);
+	}
+	WRITE4(sc, SDMMC_RINTSTS, pending & (events | SDMMC_INTMASK_CMD_DONE));
+	if (pending & errors)
+		return (MMC_ERR_FAILED);
+	if ((pending & SDMMC_INTMASK_HTO) == 0)
+		return (MMC_ERR_TIMEOUT);
+
+	cmd->resp[0] = READ4(sc, SDMMC_RESP0);
+	if (R1_STATUS(cmd->resp[0]) != 0 ||
+	    (READ4(sc, SDMMC_STATUS) & SDMMC_STATUS_DATA_BUSY) == 0)
+		return (MMC_ERR_FAILED);
+	if (dwmmc_sd_update_clock(sc, 0, update) != 0)
+		return (MMC_ERR_TIMEOUT);
+	error = sc->set_signal_voltage(sc, true);
+	if (error != 0)
+		return (MMC_ERR_FAILED);
+	WRITE4(sc, SDMMC_UHS_REG,
+	    READ4(sc, SDMMC_UHS_REG) | SDMMC_UHS_REG_18V);
+	DELAY(10000);
+	if (dwmmc_sd_update_clock(sc, SDMMC_CLKENA_CCLK_EN, update) != 0)
+		return (MMC_ERR_TIMEOUT);
+	DELAY(1000);
+	if (READ4(sc, SDMMC_STATUS) & SDMMC_STATUS_DATA_BUSY)
+		return (MMC_ERR_FAILED);
+	return (MMC_ERR_NONE);
+}
+
+static int
 dwmmc_request(device_t brdev, device_t reqdev, struct mmc_request *req)
 {
 	struct dwmmc_softc *sc;
@@ -1571,6 +1670,12 @@ dwmmc_request(device_t brdev, device_t reqdev, struct mmc_request *req)
 	if (sc->req != NULL) {
 		DWMMC_UNLOCK(sc);
 		return (EBUSY);
+	}
+	if (sc->host.mode == mode_sd && req->cmd->opcode == SD_VOLTAGE_SWITCH) {
+		req->cmd->error = dwmmc_sd_voltage_switch(sc, req->cmd);
+		DWMMC_UNLOCK(sc);
+		req->done(req);
+		return (0);
 	}
 	sc->req = req;
 	sc->flags |= PENDING_CMD;
