@@ -64,6 +64,8 @@
 #define	PCI_SLOT_INFO_SLOTS(x)		(((x >> 4) & 7) + 1)
 #define	PCI_SLOT_INFO_FIRST_BAR(x)	((x) & 7)
 
+#define	PCI_DEVID_INTEL_ADLN_EMMC	0x54c48086
+
 /*
  * RICOH specific PCI registers
  */
@@ -464,6 +466,20 @@ sdhci_pci_resume(device_t dev)
 
 	for (i = 0; i < sc->num_slots; i++)
 		sdhci_generic_resume(&sc->slots[i]);
+
+	/*
+	 * The MMC child scans synchronously during resume and needs command
+	 * interrupts.  PCI normally restores the INTx handler after this
+	 * callback returns.  Restore it once the host slots are initialized.
+	 */
+	if (pci_get_devid(dev) == PCI_DEVID_INTEL_ADLN_EMMC &&
+	    pci_get_revid(dev) == 0 && rman_get_rid(sc->irq_res) == 0 &&
+	    sc->intrhand != NULL) {
+		err = bus_resume_intr(dev, sc->irq_res);
+		if (err != 0)
+			return (err);
+	}
+
 	err = bus_generic_resume(dev);
 	if (err)
 		return (err);
