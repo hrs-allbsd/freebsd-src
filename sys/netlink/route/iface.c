@@ -232,7 +232,10 @@ dump_group(struct nl_writer *nw, if_t ifp)
 	if (off == 0)
 		return (ENOMEM);
 
-	ret = if_foreach_group(ifp, dump_group_cb, nw);
+	if (nw->malloc_flag == M_NOWAIT)
+		ret = if_foreach_group_epoch(ifp, dump_group_cb, nw);
+	else
+		ret = if_foreach_group(ifp, dump_group_cb, nw);
 	nlattr_set_len(nw, off);
 
 	return (ret);

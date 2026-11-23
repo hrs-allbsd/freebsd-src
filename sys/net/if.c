@@ -1494,6 +1494,30 @@ if_foreach_group(struct ifnet *ifp, if_foreach_group_cb_t cb, void *cb_arg)
 }
 
 /*
+ * The callback must not sleep.  Group removal unlinks entries before
+ * waiting for the network epoch to end and freeing them.
+ */
+int
+if_foreach_group_epoch(struct ifnet *ifp, if_foreach_group_cb_t cb,
+    void *cb_arg)
+{
+	struct epoch_tracker et;
+	struct ifg_list *ifgl;
+	int error;
+
+	MPASS(cb);
+	error = 0;
+	NET_EPOCH_ENTER(et);
+	CK_STAILQ_FOREACH(ifgl, &ifp->if_groups, ifgl_next) {
+		error = cb(ifgl->ifgl_group, cb_arg);
+		if (error != 0)
+			break;
+	}
+	NET_EPOCH_EXIT(et);
+	return (error);
+}
+
+/*
  * Stores all groups from an interface in memory pointed to by ifgr.
  */
 static int
