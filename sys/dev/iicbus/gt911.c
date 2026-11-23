@@ -385,6 +385,8 @@ gt911_suspend(device_t dev)
 	mtx_unlock(&sc->lock);
 	taskqueue_cancel_timeout(taskqueue_thread, &sc->poll, NULL);
 	taskqueue_drain_timeout(taskqueue_thread, &sc->poll);
+	/* An empty frame releases any contacts carried across suspend. */
+	evdev_sync(sc->evdev);
 	return (0);
 }
 
