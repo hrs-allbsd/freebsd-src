@@ -43,6 +43,7 @@
 
 #define GCTL_TABLE 1
 #include <libgeom.h>
+#include "ugeom.h"
 
 /*
  * Global pointer to a string that is used to avoid an errorneous free in
@@ -192,7 +193,9 @@ gctl_rw_param(struct gctl_req *req, const char *name, int len, void *value)
 const char *
 gctl_issue(struct gctl_req *req)
 {
+#ifndef UGEOM_CLI
 	int fd;
+#endif
 
 	if (req == NULL)
 		return ("NULL request pointer");
@@ -207,6 +210,13 @@ gctl_issue(struct gctl_req *req)
 		return (req->error);
 	}
 	req->lerror--;
+#ifdef UGEOM_CLI
+	req->nerror = ugeom_issue(req);
+	if (req->error[0] != '\0')
+		return (req->error);
+	if (req->nerror != 0)
+		return (strerror(req->nerror));
+#else
 	fd = open(_PATH_DEV PATH_GEOM_CTL, O_RDWR);
 	if (fd < 0 && errno == EACCES)
 		fd = open(_PATH_DEV PATH_GEOM_CTL, O_RDONLY);
@@ -218,6 +228,7 @@ gctl_issue(struct gctl_req *req)
 		return (req->error);
 	if (req->nerror == -1)
 		return (strerror(errno));
+#endif
 	return (NULL);
 }
 

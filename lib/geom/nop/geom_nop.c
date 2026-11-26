@@ -35,10 +35,12 @@
 #include "core/geom.h"
 
 
-uint32_t lib_version = G_LIB_VERSION;
-uint32_t version = G_NOP_VERSION;
+#define	GEOM_CLASS_PREFIX	gnop_
 
-struct g_command class_commands[] = {
+uint32_t PUBSYM(lib_version) = G_LIB_VERSION;
+uint32_t PUBSYM(version) = G_NOP_VERSION;
+
+struct g_command PUBSYM(class_commands)[] = {
 	{ "create", G_FLAG_VERBOSE | G_FLAG_LOADKLD, NULL,
 	    {
 		{ 'c', "count_until_fail", "-1", G_TYPE_NUMBER },

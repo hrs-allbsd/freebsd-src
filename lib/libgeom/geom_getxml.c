@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "libgeom.h"
+#include "ugeom.h"
 
 /*
  * Amount of extra space we allocate to try and anticipate the size of
@@ -59,6 +60,9 @@
 char *
 geom_getxml(void)
 {
+#ifdef UGEOM_CLI
+	return (ugeom_getxml());
+#else
 	char *p;
 	size_t l = 0;
 	int mib[3];
@@ -92,6 +96,7 @@ geom_getxml(void)
 	}
 
 	return (NULL);
+#endif
 }
 
 char *

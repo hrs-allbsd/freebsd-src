@@ -9,7 +9,7 @@ SRCS+=	geom_ctl.c
 SRCS+=	geom_util.c
 INCS=	libgeom.h
 
-CFLAGS += -I${.CURDIR}
+CFLAGS += -I${.CURDIR} -I${SRCTOP}/sbin/geom
 
 WARNS?=	3
 

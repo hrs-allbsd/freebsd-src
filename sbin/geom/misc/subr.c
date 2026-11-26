@@ -49,9 +49,7 @@
 
 #include "misc/subr.h"
 
-#ifdef UGEOM_CLI
 #include "ugeom.h"
-#endif
 
 
 struct std_metadata {

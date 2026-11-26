@@ -39,11 +39,7 @@
 #include "core/geom.h"
 #include "misc/subr.h"
 
-#ifdef STATIC_GEOM_CLASSES
-#define PUBSYM(x)	glabel_##x
-#else
-#define PUBSYM(x)	x
-#endif
+#define	GEOM_CLASS_PREFIX	glabel_
 
 uint32_t PUBSYM(lib_version) = G_LIB_VERSION;
 uint32_t PUBSYM(version) = G_LABEL_VERSION;

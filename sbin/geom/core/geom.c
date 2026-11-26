@@ -193,6 +193,7 @@ usage(void)
 static void
 load_module(void)
 {
+#ifndef UGEOM_CLI
 	char name1[64], name2[64];
 
 	snprintf(name1, sizeof(name1), "g_%s", class_name);
@@ -205,6 +206,7 @@ load_module(void)
 			}
 		}
 	}
+#endif
 }
 
 static int
@@ -487,6 +489,12 @@ run_command(int argc, char *argv[])
 	if (version != NULL)
 		gctl_ro_param(req, "version", sizeof(*version), version);
 	parse_arguments(cmd, req, &argc, &argv);
+#ifdef UGEOM_CLI
+	if (strcmp(gclass_name, "PART") == 0 &&
+	    gctl_has_param(req, "flags") &&
+	    strchr(gctl_get_ascii(req, "flags"), 'C') == NULL)
+		xo_errx(EXIT_FAILURE, "ugeom requires immediate PART changes.");
+#endif
 
 	buf[0] = '\0';
 	if (cmd->gc_func != NULL) {
@@ -620,6 +628,10 @@ set_class_name(void)
 	for (; *s2 != '\0'; s2++)
 		*s1++ = toupper(*s2);
 	*s1 = '\0';
+#ifdef UGEOM_CLI
+	if (strcmp(gclass_name, "FLASHMAP") == 0)
+		memcpy(gclass_name, "Flashmap", sizeof("Flashmap"));
+#endif
 }
 
 static void
@@ -636,7 +648,12 @@ get_class(int *argc, char ***argv)
 				usage();
 			}
 		}
+#ifdef UGEOM_CLI
+		snprintf(comm, sizeof(comm), "ugeom %s path",
+		    (*argv)[1]);
+#else
 		strlcatf(comm, sizeof(comm), " %s", (*argv)[1]);
+#endif
 		class_name = (*argv)[1];
 		*argc -= 2;
 		*argv += 2;
@@ -654,9 +671,11 @@ get_class(int *argc, char ***argv)
 	if (!strcasecmp(class_name, "part")) {
 		version = &gpart_version;
 		class_commands = gpart_class_commands;
+#ifndef UGEOM_CLI
 	} else if (!strcasecmp(class_name, "label")) {
 		version = &glabel_version;
 		class_commands = glabel_class_commands;
+#endif
 	}
 #endif /* !STATIC_GEOM_CLASSES */
 
@@ -803,6 +822,11 @@ show_tree(void)
 		}
 	}
 }
+
+#ifdef UGEOM_CLI
+#include "ugeom_cli.h"
+#define main ugeom_geom_main
+#endif
 
 int
 main(int argc, char *argv[])
@@ -1426,6 +1450,9 @@ end:
 static int
 std_load_available(void)
 {
+#ifdef UGEOM_CLI
+	return (strcasecmp(class_name, "part") == 0);
+#else
 	char name[MAXPATHLEN], paths[MAXPATHLEN * 8], *p;
 	struct stat sb;
 	size_t len;
@@ -1449,6 +1476,7 @@ std_load_available(void)
 			return (1);
 	}
 	return (0);
+#endif
 }
 
 static void
@@ -1466,6 +1494,9 @@ std_load(struct gctl_req *req __unused, unsigned flags)
 static int
 std_unload_available(void)
 {
+#ifdef UGEOM_CLI
+	return (0);
+#else
 	char name[64];
 	int id;
 
@@ -1474,11 +1505,15 @@ std_unload_available(void)
 	if (id >= 0)
 		return (1);
 	return (0);
+#endif
 }
 
 static void
 std_unload(struct gctl_req *req, unsigned flags __unused)
 {
+#ifdef UGEOM_CLI
+	gctl_error(req, "Class unloading is unavailable");
+#else
 	char name[64];
 	int id;
 
@@ -1493,6 +1528,7 @@ std_unload(struct gctl_req *req, unsigned flags __unused)
 		    strerror(errno));
 		return;
 	}
+#endif
 }
 
 static int

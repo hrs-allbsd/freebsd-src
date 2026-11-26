@@ -30,6 +30,12 @@
 #define	_GEOM_H_
 #define	G_LIB_VERSION	5
 
+#ifdef STATIC_GEOM_CLASSES
+#define	PUBSYM(x)	__CONCAT(GEOM_CLASS_PREFIX, x)
+#else
+#define	PUBSYM(x)	x
+#endif
+
 /*
  * The G_FLAG_VERBOSE flag on a command specification means that the
  * command will accept a -v option and the GEOM framework will print

@@ -51,12 +51,9 @@
 
 #include "core/geom.h"
 #include "misc/subr.h"
+#include "ugeom.h"
 
-#ifdef STATIC_GEOM_CLASSES
-#define	PUBSYM(x)	gpart_##x
-#else
-#define	PUBSYM(x)	x
-#endif
+#define	GEOM_CLASS_PREFIX	gpart_
 
 uint32_t PUBSYM(lib_version) = G_LIB_VERSION;
 uint32_t PUBSYM(version) = 0;
@@ -1152,7 +1149,10 @@ gpart_write_partcode(struct gctl_req *req, int idx, void *code, ssize_t size)
 	const char *g, *s;
 	char *buf;
 	off_t bsize;
-	int error, fd;
+	int error;
+#ifndef UGEOM_CLI
+	int fd;
+#endif
 
 	s = gctl_get_ascii(req, "class");
 	if (s == NULL)
@@ -1187,9 +1187,11 @@ gpart_write_partcode(struct gctl_req *req, int idx, void *code, ssize_t size)
 		snprintf(dsf, sizeof(dsf), "/dev/%s", pp->lg_name);
 		if (pp->lg_mediasize < size)
 			errx(EXIT_FAILURE, "%s: not enough space", dsf);
+#ifndef UGEOM_CLI
 		fd = open(dsf, O_WRONLY);
 		if (fd == -1)
 			err(EXIT_FAILURE, "%s", dsf);
+#endif
 		/*
 		 * When writing to a disk device, the write must be
 		 * sector aligned and not write to any partial sectors,
@@ -1201,10 +1203,16 @@ gpart_write_partcode(struct gctl_req *req, int idx, void *code, ssize_t size)
 		if (buf == NULL)
 			err(EXIT_FAILURE, "%s", dsf);
 		bcopy(code, buf, size);
+#ifdef UGEOM_CLI
+		error = ugeom_write(pp->lg_name, 0, buf, bsize);
+		if (error != 0)
+			errc(EXIT_FAILURE, error, "%s", pp->lg_name);
+#else
 		if (write(fd, buf, bsize) != bsize)
 			err(EXIT_FAILURE, "%s", dsf);
-		free(buf);
 		close(fd);
+#endif
+		free(buf);
 		printf("partcode written to %s\n", pp->lg_name);
 	} else
 		errx(EXIT_FAILURE, "invalid partition index");

@@ -1,0 +1,176 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
+.Dd November 26, 2026
+.Dt UGEOM 8
+.Os
+.Sh NAME
+.Nm ugeom
+.Nd run GEOM classes on a file or disk device in userland
+.Sh SYNOPSIS
+.Nm
+.Ar class Ar path
+.Op Fl w
+.Op Fl S Ar sectorsize
+.Ar command Op Ar arguments
+.Nm
+.Cm geom Ar path
+.Op Fl w
+.Op Fl S Ar sectorsize
+.Fl t | p Ar provider
+.Nm
+.Cm stream Ar path
+.Op Fl S Ar sectorsize
+.Op Fl w | Fl o Ar output
+.Op Fl O Ar offset
+.Op Fl n Ar bytes
+.Ar provider
+.Oo Ar class Op Ar class-options
+.No ... Oc
+.Sh DESCRIPTION
+The
+.Nm
+utility exposes a regular file or a
+.Fx
+disk device as one GEOM provider
+named
+.Pa disk0
+in the
+.Cm DISK
+class.
+It runs the GEOM core and engine modules in the invoking user's process.
+The shared engine library is installed as
+.Pa /lib/libugeom.so.1 .
+Engine modules are shared libraries such as
+.Pa ugeom_part.so
+for PART with GPT.
+Specify the class name first, followed by the image or device path,
+the
+.Nm
+options, the GEOM command, and its arguments.
+The
+.Cm geom
+and
+.Cm stream
+commands also take the path immediately after their names.
+The
+.Cm part
+class accepts the commands and arguments of
+.Xr gpart 8 .
+PART changes must commit within one invocation.
+Other loaded classes accept the standard
+.Xr geom 8
+class commands.
+.Pp
+The default open mode is read-only.
+Use
+.Fl w
+to allow writes with the caller's file or device access.
+For a regular file, the default sector size is 512 bytes.
+The
+.Fl S
+option selects a sector size between 512 and 4096 bytes, in powers of two.
+A disk device supplies its sector size.
+.Ss Temporary topologies and standard I/O
+By default,
+.Cm stream
+opens the image read-only and copies data from the final provider to
+standard output.
+Use
+.Fl o Ar output
+to write the result to a named file.
+If standard output is a terminal, specify
+.Fl o
+or redirect standard output.
+With
+.Fl w ,
+the command copies standard input to the final provider.
+The
+.Fl o
+option applies only to reads.
+.Pp
+The first provider name can select any provider available in the session
+after tasting, including partition providers such as
+.Pa disk0p1 .
+Classes are processed from left to right.
+Place each class's options immediately after its name, before the next
+class.
+Stream options such as
+.Fl w
+and
+.Fl o
+go before the initial provider.
+.Bl -tag -width "class -p provider"
+.It Ar class Op Fl p Ar provider
+Select an existing provider of the named class directly above the current
+provider.
+If more than one child matches, use
+.Fl p
+to give its provider name.
+For example,
+.Cm part Fl p Ar disk0p1
+selects a partition, and
+.Cm uzip
+selects the provider tasted from a supported UZIP image.
+.It Cm nop Op Ar options
+Create a NOP provider directly above the current provider.
+The class options are those of
+.Xr gnop 8
+.Cm create .
+For example,
+.Cm nop Fl d Ar 50 Fl q Ar 100 Fl x Ar 100
+delays each read and write by 50 milliseconds before forwarding it.
+The layer disappears when the command exits.
+.El
+.Pp
+The
+.Fl O Ar offset
+and
+.Fl n Ar bytes
+options take byte counts that must be multiples of the final provider's
+sector size.
+By default reads continue to the end of the provider, and writes consume
+standard input to end of file.
+With
+.Fl n ,
+the command transfers exactly the specified number of bytes.
+An incomplete final sector or input beyond the provider returns an error.
+A write error can occur after preceding sectors were written.
+Diagnostics go to standard error.
+.Sh ENVIRONMENT
+.Bl -tag -width UGEOM_MODULE_DIR
+.It Ev UGEOM_MODULE_DIR
+Directory from which to load
+.Pa ugeom_*.so
+engine modules.
+An installed build defaults to
+.Pa /lib/ugeom .
+The project build script selects the project object directory.
+The directory must contain trusted code built for the same
+.Nm
+engine.
+An empty directory loads only the built-in classes.
+.El
+.Sh EXAMPLES
+Create and display the GPT on a new 32 MB image.
+.Bd -literal -offset indent
+truncate -s 32m disk.img
+ugeom part disk.img -w create -s gpt disk0
+ugeom part disk.img show disk0
+ugeom geom disk.img -t
+.Ed
+Read the data from a UZIP image in a GPT partition through a temporary
+NOP provider.
+.Bd -literal -offset indent
+ugeom stream disk.img -o decompressed.img disk0p1 uzip nop
+ugeom stream disk.img disk0 part -p disk0p1 uzip \
+    nop -d 50 -q 100 -x 100 > delayed.img
+.Ed
+.Pp
+Write one 512-byte sector to the start of a partition.
+.Bd -literal -offset indent
+ugeom stream disk.img -w -n 512 disk0p1 < sector.bin
+.Ed
+.Sh SEE ALSO
+.Xr geom 8 ,
+.Xr gnop 8 ,
+.Xr gpart 8
