@@ -89,6 +89,9 @@
 
 #include "sdio_if.h"
 
+/* Discovery waits for CAM work that runs on taskqueue_thread. */
+static TASKQUEUE_DEFINE_THREAD(sdiob);
+
 #ifdef DEBUG
 #define	DPRINTF(...)		printf(__VA_ARGS__)
 #define	DPRINTFDEV(_dev, ...)	device_printf((_dev), __VA_ARGS__)
@@ -1047,7 +1050,7 @@ sdiobregister(struct cam_periph *periph, void *arg)
 	sc->periph = periph;
 	cam_periph_unlock(periph);
 
-	error = taskqueue_enqueue(taskqueue_thread, &sc->discover_task);
+	error = taskqueue_enqueue(taskqueue_sdiob, &sc->discover_task);
 
 	cam_periph_lock(periph);
 	/* We will continue to hold a refcount for discover_task. */
