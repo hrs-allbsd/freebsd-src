@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
 
+.include <src.opts.mk>
+
 PROG=		ugeom
 MAN=		ugeom.8
 WARNS?=		2
@@ -26,5 +28,8 @@ LDFLAGS+=	-Wl,-rpath,${LIBUGEOM:H}
 DPADD+=		${LIBUGEOM}
 LDADD+=		${LIBUGEOM}
 LIBADD=		bsdxml geom md pthread sbuf util xo z
+
+HAS_TESTS=	yes
+SUBDIR.${MK_TESTS}+= tests
 
 .include <bsd.prog.mk>

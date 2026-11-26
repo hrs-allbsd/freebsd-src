@@ -525,6 +525,8 @@
         ..
         tunefs
         ..
+        ugeom
+        ..
     ..
     secure
         lib
