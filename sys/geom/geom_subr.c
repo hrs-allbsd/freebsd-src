@@ -35,6 +35,9 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/cdefs.h>
 #include "opt_ddb.h"
 
@@ -54,6 +57,8 @@
 #include <sys/sbuf.h>
 #include <sys/sdt.h>
 #include <sys/stdarg.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
 #include <geom/geom_int.h>
@@ -955,7 +960,7 @@ g_access(struct g_consumer *cp, int dcr, int dcw, int dce)
 	struct g_provider *pp;
 	struct g_geom *gp;
 	int pw, pe;
-#ifdef INVARIANTS
+#if defined(INVARIANTS) || !defined(_KERNEL)
 	int sr, sw, se;
 #endif
 	int error;
@@ -1041,7 +1046,7 @@ g_access(struct g_consumer *cp, int dcr, int dcw, int dce)
 
 	/* Ok then... */
 
-#ifdef INVARIANTS
+#if defined(INVARIANTS) || !defined(_KERNEL)
 	sr = cp->acr;
 	sw = cp->acw;
 	se = cp->ace;

@@ -349,3 +349,18 @@ ukern_sx_owned(struct sx *sx)
 {
 	return (pthread_equal(sx->owner, pthread_self()));
 }
+
+struct devstat *
+devstat_new_entry(const void *dev_name __unused, int unit_number __unused,
+    uint32_t block_size __unused, devstat_support_flags flags __unused,
+    devstat_type_flags device_type __unused,
+    devstat_priority priority __unused)
+{
+	/* Userland has no kernel device statistics registry. */
+	return (NULL);
+}
+
+void
+devstat_remove_entry(struct devstat *ds __unused)
+{
+}

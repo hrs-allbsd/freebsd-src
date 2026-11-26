@@ -36,6 +36,9 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/conf.h>
@@ -47,12 +50,14 @@
 
 #include <vm/vm.h>
 #include <vm/vm_extern.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_int.h>
 #define GCTL_TABLE 1
 #include <geom/geom_ctl.h>
 
+#ifdef _KERNEL
 static d_ioctl_t g_ctl_ioctl;
 
 static struct cdevsw g_ctl_cdevsw = {
@@ -73,6 +78,7 @@ g_ctl_init(void)
 	    UID_ROOT, GID_WHEEL, 0640, PATH_GEOM_CTL);
 }
 
+#endif
 /*
  * Report an error back to the user in ascii format.  Return nerror
  * or EINVAL if nerror isn't specified.
@@ -123,7 +129,7 @@ gctl_error(struct gctl_req *req, const char *fmt, ...)
  * are posted, the utility will EXIT_SUCCESS.
  */
 void
-gctl_msg(struct gctl_req *req, int errno, const char *fmt, ...)
+gctl_msg(struct gctl_req *req, int error, const char *fmt, ...)
 {
 	va_list ap;
 
@@ -136,7 +142,7 @@ gctl_msg(struct gctl_req *req, int errno, const char *fmt, ...)
 		return;
 	}
 	if (req->nerror == 0)
-		req->nerror = errno;
+		req->nerror = error;
 	/* Put second and later messages indented on a new line */
 	if (sbuf_len(req->serror) > 0)
 		sbuf_cat(req->serror, "\n\t");
@@ -164,6 +170,7 @@ gctl_post_messages(struct gctl_req *req)
 		    sbuf_data(req->serror));
 }
 
+#ifdef _KERNEL
 /*
  * Allocate space and copyin() something.
  * XXX: this should really be a standard function in the kernel.
@@ -327,6 +334,7 @@ gctl_dump(struct gctl_req *req, const char *what)
 	}
 }
 
+#endif
 int
 gctl_set_param(struct gctl_req *req, const char *param, void const *ptr,
     int len)
@@ -567,6 +575,7 @@ g_ctl_req(void *arg, int flag __unused)
 	struct g_class *mp;
 	char const *verb;
 	int fflag = args->fflag;
+	bool may_configure;
 
 	g_topology_assert();
 	mp = gctl_get_class(req, "class");
@@ -577,17 +586,23 @@ g_ctl_req(void *arg, int flag __unused)
 		gctl_error(req, "Read access required");
 		return;
 	}
-	verb = gctl_get_param(req, "verb", NULL);
+	verb = gctl_get_asciiparam(req, "verb");
 	if (verb == NULL) {
 		gctl_error(req, "Verb missing");
 		return;
 	}
+	may_configure = (fflag & FWRITE) != 0;
+#ifndef _KERNEL
+	/* NOP create changes the in-memory topology only. */
+	if (strcmp(mp->name, "NOP") == 0 && strcmp(verb, "create") == 0)
+		may_configure = true;
+#endif
 	if (strcmp(verb, "getxml") == 0) {
 		g_ctl_getxml(req, mp);
 	} else if (mp->ctlreq == NULL) {
 		gctl_error(req, "Class takes no requests");
 	} else {
-		if ((fflag & FWRITE) == 0) {
+		if (!may_configure) {
 			req->nerror = EPERM;
 			gctl_error(req, "Write access required");
 			return;
@@ -597,10 +612,21 @@ g_ctl_req(void *arg, int flag __unused)
 	g_topology_assert();
 }
 
+#ifdef _KERNEL
+static
+#endif
+int
+g_ctl_request(struct gctl_req *req, int fflag)
+{
+	struct g_ctl_req_args args = { .req = req, .fflag = fflag };
+
+	return (g_waitfor_event(g_ctl_req, &args, M_WAITOK, NULL));
+}
+
+#ifdef _KERNEL
 static int
 g_ctl_ioctl_ctl(struct cdev *dev, u_long cmd, void *data, int fflag, struct thread *td)
 {
-	struct g_ctl_req_args args = { .req = data, .fflag = fflag };
 	struct gctl_req *req = data;
 	int nerror;
 
@@ -624,7 +650,7 @@ g_ctl_ioctl_ctl(struct cdev *dev, u_long cmd, void *data, int fflag, struct thre
 			gctl_dump(req, "request");
 
 		if (!req->nerror) {
-			g_waitfor_event(g_ctl_req, &args, M_WAITOK, NULL);
+			(void)g_ctl_request(req, fflag);
 
 			if (g_debugflags & G_F_CTLDUMP)
 				gctl_dump(req, "result");
@@ -672,3 +698,5 @@ g_ctl_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct thread
 	return (error);
 
 }
+
+#endif

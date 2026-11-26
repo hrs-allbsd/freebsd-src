@@ -75,7 +75,7 @@
 	"\4ordered\3onqueue\2done\1error"
 
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 struct disk;
 struct bio;
 

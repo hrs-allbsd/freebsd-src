@@ -35,6 +35,9 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -46,6 +49,8 @@
 #include <sys/errno.h>
 #include <sys/sbuf.h>
 #include <sys/stdarg.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_slice.h>
 
@@ -296,6 +301,7 @@ g_slice_start(struct bio *bp)
 			g_io_request(bp2, cp);
 			return;
 		}
+#ifdef _KERNEL
 		if (!strcmp("GEOM::kerneldump", bp->bio_attribute)) {
 			struct g_kerneldump *gkd;
 
@@ -305,6 +311,7 @@ g_slice_start(struct bio *bp)
 				gkd->length = gsp->slices[idx].length;
 			/* now, pass it on downwards... */
 		}
+#endif
 		/* FALLTHROUGH */
 	case BIO_SPEEDUP:
 	case BIO_FLUSH:

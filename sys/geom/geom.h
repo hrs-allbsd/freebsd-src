@@ -38,12 +38,16 @@
 #ifndef _GEOM_GEOM_H_
 #define _GEOM_GEOM_H_
 
+#ifndef USERMODE
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/sx.h>
+#endif
 #include <sys/queue.h>
 #include <sys/ioccom.h>
+#ifndef USERMODE
 #include <sys/conf.h>
+#endif
 #include <sys/module.h>
 
 struct g_class;
@@ -352,8 +356,9 @@ int g_use_g_write_data(void *, off_t, void *, int);
 
 /* geom_kern.c / geom_kernsim.c */
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 
+#ifndef USERMODE
 extern struct sx topology_lock;
 
 struct g_kerneldump {
@@ -364,6 +369,7 @@ struct g_kerneldump {
 
 MALLOC_DECLARE(M_GEOM);
 
+#endif
 static __inline void *
 g_malloc(int size, int flags)
 {
@@ -377,7 +383,7 @@ static __inline void
 g_free(void *ptr)
 {
 
-#ifdef DIAGNOSTIC
+#if defined(DIAGNOSTIC) && !defined(USERMODE)
 	if (sx_xlocked(&topology_lock)) {
 		KASSERT(g_valid_obj(ptr) == 0,
 		    ("g_free(%p) of live object, type %d", ptr,
@@ -387,6 +393,7 @@ g_free(void *ptr)
 	free(ptr, M_GEOM);
 }
 
+#ifndef USERMODE
 #define g_topology_lock() 					\
 	do {							\
 		sx_xlock(&topology_lock);			\
@@ -413,13 +420,23 @@ g_free(void *ptr)
 
 #define g_topology_sleep(chan, timo)				\
 	sx_sleep(chan, &topology_lock, 0, "gtopol", timo)
+#endif
 
+#ifdef USERMODE
+#define DECLARE_GEOM_CLASS(class, name)			\
+int name##_register(void);				\
+int name##_register(void)				\
+{							\
+	return (g_modevent(NULL, MOD_LOAD, &class));	\
+}
+#else
 #define DECLARE_GEOM_CLASS(class, name) 			\
 	static moduledata_t name##_mod = {			\
 		#name, g_modevent, &class			\
 	};							\
 	DECLARE_MODULE(name, name##_mod, SI_SUB_DRIVERS, SI_ORDER_THIRD);
 
+#endif
 int g_is_geom_thread(struct thread *td);
 
 #ifndef	_PATH_DEV

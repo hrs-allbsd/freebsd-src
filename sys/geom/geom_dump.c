@@ -36,11 +36,15 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/sbuf.h>
 #include <sys/systm.h>
 #include <sys/malloc.h>
 #include <sys/stdarg.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_int.h>

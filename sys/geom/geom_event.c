@@ -40,6 +40,9 @@
  * have not been destroyed before we get around to handle the event ?
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/malloc.h>
 #include <sys/systm.h>
@@ -50,6 +53,8 @@
 #include <sys/errno.h>
 #include <sys/stdarg.h>
 #include <sys/time.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_int.h>
 
@@ -58,7 +63,9 @@ TAILQ_HEAD(event_tailq_head, g_event);
 static struct event_tailq_head g_events = TAILQ_HEAD_INITIALIZER(g_events);
 static u_int g_pending_events;
 static TAILQ_HEAD(,g_provider) g_doorstep = TAILQ_HEAD_INITIALIZER(g_doorstep);
+#ifdef _KERNEL
 static struct mtx g_eventlock;
+#endif
 static int g_wither_work;
 
 #define G_N_EVENTREFS		20
@@ -89,9 +96,15 @@ g_waitidle(struct thread *td)
 		    "g_waitidle", 0);
 	TSUNWAIT("GEOM events");
 	mtx_unlock(&g_eventlock);
+#ifndef _KERNEL
+	(void)td;
+#else
 	td->td_pflags &= ~TDP_GEOM;
+#endif
+
 }
 
+#ifdef _KERNEL
 static void
 ast_geom(struct thread *td, int tda __unused)
 {
@@ -110,6 +123,7 @@ geom_event_init(void *arg __unused)
 }
 SYSINIT(geom_event, SI_SUB_INTRINSIC, SI_ORDER_ANY, geom_event_init, NULL);
 
+#endif
 struct g_attrchanged_args {
 	struct g_provider *pp;
 	const char *attr;
@@ -286,6 +300,13 @@ g_run_events(void)
 			g_wither_washer();
 			g_topology_unlock();
 		} else {
+#ifndef _KERNEL
+			if (ugeom_stopping()) {
+				mtx_unlock(&g_eventlock);
+				g_topology_unlock();
+				return;
+			}
+#endif
 			g_topology_unlock();
 			msleep(&g_wait_event, &g_eventlock, PRIBIO | PDROP,
 			    "-", 0);
@@ -347,7 +368,9 @@ static void
 g_post_event_ep_va(g_event_t *func, void *arg, int wuflag,
     struct g_event *ep, va_list ap)
 {
+#ifdef _KERNEL
 	struct thread *td;
+#endif
 	void *p;
 	u_int n;
 
@@ -368,11 +391,14 @@ g_post_event_ep_va(g_event_t *func, void *arg, int wuflag,
 	mtx_unlock(&g_eventlock);
 	wakeup(&g_wait_event);
 
+#ifdef _KERNEL
 	td = curthread;
 	if ((td->td_pflags & TDP_KTHREAD) == 0) {
 		td->td_pflags |= TDP_GEOM;
 		ast_sched(td, TDA_GEOM);
 	}
+#endif
+
 }
 
 void

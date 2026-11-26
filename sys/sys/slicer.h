@@ -46,7 +46,11 @@ struct flash_slice {
 	unsigned int	flags;
 };
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
+
+#ifdef USERMODE
+typedef struct _device *device_t;
+#endif
 
 typedef int (*flash_slicer_t)(device_t dev, const char *provider,
     struct flash_slice *slices, int *slices_num);

@@ -37,6 +37,8 @@
 #ifndef _GEOM_GEOM_DISK_H_
 #define _GEOM_GEOM_DISK_H_
 
+#define G_DISK_CLASS_NAME	"DISK"
+
 #define	DISK_RR_UNKNOWN		0
 #define	DISK_RR_NON_ROTATING	1
 #define	DISK_RR_MIN		0x0401
@@ -48,8 +50,6 @@
 #include <sys/_lock.h>
 #include <sys/_mutex.h>
 #include <sys/disk.h>
-
-#define G_DISK_CLASS_NAME	"DISK"
 
 struct disk;
 

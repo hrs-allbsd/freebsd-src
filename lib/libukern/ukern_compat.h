@@ -10,6 +10,7 @@
 #include <sys/endian.h>
 #include <sys/sys/kobj.h>
 #include <sys/sbuf.h>
+#include <sys/sys/devicestat.h>
 
 #include <assert.h>
 #include <errno.h>
@@ -162,6 +163,10 @@ void uma_zdestroy(uma_zone_t);
 #define	uma_zcreate(name, size, ...)	ukern_zone_create(size)
 #define	uma_zalloc(zone, flags)	ukern_zone_alloc((zone), (flags))
 #define	uma_zfree(zone, ptr)	ukern_zone_free((zone), (ptr))
+
+struct devstat *devstat_new_entry(const void *, int, uint32_t,
+    devstat_support_flags, devstat_type_flags, devstat_priority);
+void	devstat_remove_entry(struct devstat *);
 
 #define	sbuf_nl_terminate	ukern_sbuf_nl_terminate
 int	ukern_sbuf_nl_terminate(struct sbuf *);

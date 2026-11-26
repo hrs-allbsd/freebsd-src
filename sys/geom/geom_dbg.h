@@ -27,7 +27,7 @@
 
 #pragma once
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 
 #define _GEOM_DEBUG(classname, ctrlvar, loglvl, biop, formatstr, ...)	\
 do {									\

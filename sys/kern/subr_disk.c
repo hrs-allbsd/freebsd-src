@@ -13,6 +13,9 @@
  * license as above.
  */
 
+#ifdef USERMODE
+#include <ugeom_compat.h>
+#else
 #include <sys/cdefs.h>
 #include "opt_geom.h"
 
@@ -24,7 +27,10 @@
 #include <sys/sysctl.h>
 #include <geom/geom_disk.h>
 
+#endif
+
 static int bioq_batchsize = 128;
+#ifndef USERMODE
 SYSCTL_INT(_debug, OID_AUTO, bioq_batchsize, CTLFLAG_RW,
     &bioq_batchsize, 0, "BIOQ batch size");
 
@@ -148,6 +154,7 @@ disk_err(struct bio *bp, const char *what, int blkdone, int nl)
  *
  */
 
+#endif
 void
 bioq_init(struct bio_queue_head *head)
 {
@@ -175,6 +182,7 @@ bioq_remove(struct bio_queue_head *head, struct bio *bp)
 	head->total--;
 }
 
+#ifndef USERMODE
 void
 bioq_flush(struct bio_queue_head *head, struct devstat *stp, int error)
 {
@@ -184,6 +192,7 @@ bioq_flush(struct bio_queue_head *head, struct devstat *stp, int error)
 		biofinish(bp, stp, error);
 }
 
+#endif
 void
 bioq_insert_head(struct bio_queue_head *head, struct bio *bp)
 {

@@ -39,6 +39,9 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -54,8 +57,10 @@
 #include <machine/stack.h>
 
 #include <sys/errno.h>
+#endif
 #include <geom/geom.h>
 #include <geom/geom_int.h>
+#ifdef _KERNEL
 #include <sys/devicestat.h>
 
 #include <vm/uma.h>
@@ -89,10 +94,13 @@ static u_long pause_count;
  */
 static volatile u_int __read_mostly pace;
 
+#endif
 static uma_zone_t __read_mostly biozone;
 
+#ifdef _KERNEL
 #include <machine/atomic.h>
 
+#endif
 static void
 g_bioq_lock(struct g_bioq *bq)
 {
@@ -395,7 +403,9 @@ g_io_check(struct bio *bp)
 	struct g_consumer *cp;
 	struct g_provider *pp;
 	off_t excess;
+#ifdef _KERNEL
 	int error;
+#endif
 
 	biotrack(bp, __func__);
 
@@ -452,6 +462,13 @@ g_io_check(struct bio *bp)
 		if (bp->bio_offset > pp->mediasize)
 			return (EIO);
 
+#ifndef _KERNEL
+		if (bp->bio_length < 0 ||
+		    (bp->bio_flags & (BIO_UNMAPPED | BIO_VLIST)) != 0)
+			return (EINVAL);
+		if (bp->bio_length > (excess = pp->mediasize - bp->bio_offset))
+			bp->bio_length = excess;
+#else
 		/* Truncate requests to the end of providers media. */
 		excess = bp->bio_offset + bp->bio_length;
 		if (excess > bp->bio_to->mediasize) {
@@ -470,6 +487,7 @@ g_io_check(struct bio *bp)
 				    "%p provider %s by %d", bp,
 				    bp->bio_to->name, excess);
 		}
+#endif
 
 		/* Deliver zero length transfers right here. */
 		if (bp->bio_length == 0) {
@@ -478,12 +496,14 @@ g_io_check(struct bio *bp)
 			return (0);
 		}
 
+#ifdef _KERNEL
 		if ((bp->bio_flags & BIO_UNMAPPED) != 0 &&
 		    (bp->bio_to->flags & G_PF_ACCEPT_UNMAPPED) == 0 &&
 		    (bp->bio_cmd == BIO_READ || bp->bio_cmd == BIO_WRITE)) {
 			if ((error = g_io_transient_map_bio(bp)) >= 0)
 				return (error);
 		}
+#endif
 		break;
 	default:
 		break;
@@ -550,6 +570,7 @@ g_io_request(struct bio *bp, struct g_consumer *cp)
 	KASSERT(!(bp->bio_flags & BIO_ONQUEUE),
 	    ("Bio already on queue bp=%p", bp));
 
+#ifdef _KERNEL
 	if ((g_collectstats & G_STATS_CONSUMERS) != 0 ||
 	    ((g_collectstats & G_STATS_PROVIDERS) != 0 && pp->stat != NULL))
 		binuptime(&bp->bio_t0);
@@ -559,10 +580,16 @@ g_io_request(struct bio *bp, struct g_consumer *cp)
 		devstat_start_transaction_bio_t0(cp->stat, bp);
 	if (g_collectstats & G_STATS_PROVIDERS)
 		devstat_start_transaction_bio_t0(pp->stat, bp);
-#ifdef INVARIANTS
+#endif
+#ifndef _KERNEL
+	__atomic_add_fetch(&cp->nstart, 1, __ATOMIC_RELAXED);
+#elif defined(INVARIANTS)
 	atomic_add_int(&cp->nstart, 1);
 #endif
 
+#ifndef _KERNEL
+	direct = 0;
+#else
 	direct = (cp->flags & G_CF_DIRECT_SEND) != 0 &&
 	    (pp->flags & G_PF_DIRECT_RECEIVE) != 0 &&
 	    curthread != g_down_td &&
@@ -576,6 +603,7 @@ g_io_request(struct bio *bp, struct g_consumer *cp)
 		if (su * 2 > st)
 			direct = 0;
 	}
+#endif
 
 	if (direct) {
 		error = g_io_check(bp);
@@ -603,10 +631,14 @@ g_io_request(struct bio *bp, struct g_consumer *cp)
 void
 g_io_deliver(struct bio *bp, int error)
 {
+#ifdef _KERNEL
 	struct bintime now;
+#endif
 	struct g_consumer *cp;
 	struct g_provider *pp;
+#ifdef _KERNEL
 	struct mtx *mtxp;
+#endif
 	int direct, first;
 
 	biotrack(bp, __func__);
@@ -655,6 +687,10 @@ g_io_deliver(struct bio *bp, int error)
 	bp->bio_bcount = bp->bio_length;
 	bp->bio_resid = bp->bio_bcount - bp->bio_completed;
 
+#ifndef _KERNEL
+	direct = 0;
+	__atomic_add_fetch(&cp->nend, 1, __ATOMIC_RELAXED);
+#else
 	direct = (pp->flags & G_PF_DIRECT_SEND) &&
 		 (cp->flags & G_CF_DIRECT_RECEIVE) &&
 		 curthread != g_up_td;
@@ -684,8 +720,12 @@ g_io_deliver(struct bio *bp, int error)
 	cp->nend++;
 #endif
 	mtx_unlock(mtxp);
+#endif
 
-	if (error != ENOMEM) {
+#ifdef _KERNEL
+	if (error != ENOMEM)
+#endif
+	{
 		bp->bio_error = error;
 		if (direct) {
 			biodone(bp);
@@ -702,6 +742,7 @@ g_io_deliver(struct bio *bp, int error)
 		return;
 	}
 
+#ifdef _KERNEL
 	if (bootverbose)
 		printf("ENOMEM %p on %p(%s)\n", bp, pp, pp->name);
 	atomic_add_long(&nomem_count, 1);	/* Rare event, but no locks held */
@@ -713,8 +754,10 @@ g_io_deliver(struct bio *bp, int error)
 	g_io_request(bp, cp);
 	pace = 1;
 	return;
+#endif
 }
 
+#ifdef _KERNEL
 SYSCTL_DECL(_kern_geom);
 
 static long transient_maps;
@@ -789,6 +832,7 @@ retry:
 	return (EJUSTRETURN);
 }
 
+#endif
 void
 g_io_schedule_down(struct thread *tp __unused)
 {
@@ -799,6 +843,12 @@ g_io_schedule_down(struct thread *tp __unused)
 		g_bioq_lock(&g_bio_run_down);
 		bp = g_bioq_first(&g_bio_run_down);
 		if (bp == NULL) {
+#ifndef _KERNEL
+			if (ugeom_stopping()) {
+				g_bioq_unlock(&g_bio_run_down);
+				return;
+			}
+#endif
 			CTR0(KTR_GEOM, "g_down going to sleep");
 			msleep(&g_wait_down, &g_bio_run_down.bio_queue_lock,
 			    PRIBIO | PDROP, "-", 0);
@@ -807,6 +857,7 @@ g_io_schedule_down(struct thread *tp __unused)
 		CTR0(KTR_GEOM, "g_down has work to do");
 		g_bioq_unlock(&g_bio_run_down);
 		biotrack(bp, __func__);
+#ifdef _KERNEL
 		if (pace != 0) {
 			/*
 			 * There has been at least one memory allocation failure
@@ -833,6 +884,7 @@ g_io_schedule_down(struct thread *tp __unused)
 			pause_sbt("g_down", SBT_1MS, 0, 0);
 			pace = 0;
 		}
+#endif
 		CTR2(KTR_GEOM, "g_down processing bp %p provider %s", bp,
 		    bp->bio_to->name);
 		error = g_io_check(bp);
@@ -860,6 +912,12 @@ g_io_schedule_up(struct thread *tp __unused)
 		g_bioq_lock(&g_bio_run_up);
 		bp = g_bioq_first(&g_bio_run_up);
 		if (bp == NULL) {
+#ifndef _KERNEL
+			if (ugeom_stopping()) {
+				g_bioq_unlock(&g_bio_run_up);
+				return;
+			}
+#endif
 			CTR0(KTR_GEOM, "g_up going to sleep");
 			msleep(&g_wait_up, &g_bio_run_up.bio_queue_lock,
 			    PRIBIO | PDROP, "-", 0);
