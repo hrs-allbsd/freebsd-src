@@ -24,6 +24,7 @@
 # THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 
+#ifdef _KERNEL
 #include <sys/param.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -32,6 +33,9 @@
 #include <sys/bus.h>
 #include <machine/bus.h>
 #include <sys/systm.h>
+#else
+#include "ugeom_compat.h"
+#endif
 #include <geom/geom.h>
 #include <geom/part/g_part.h>
 

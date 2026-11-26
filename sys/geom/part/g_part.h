@@ -244,6 +244,14 @@ int g_part_modevent(module_t, int, struct g_part_scheme *);
 
 extern char g_part_separator[];
 
+#ifdef USERMODE
+#define G_PART_SCHEME_DECLARE(name)				\
+int name##_register(void);					\
+int name##_register(void)					\
+{								\
+	return (g_part_modevent(NULL, MOD_LOAD, &name##_scheme));	\
+}
+#else
 #define	G_PART_SCHEME_DECLARE(name)				\
     static int name##_modevent(module_t mod, int tp, void *d)	\
     {								\
@@ -257,4 +265,5 @@ extern char g_part_separator[];
     DECLARE_MODULE(name, name##_mod, SI_SUB_DRIVERS, SI_ORDER_ANY); \
     MODULE_DEPEND(name, g_part, 0, 0, 0)
 
+#endif
 #endif /* !_GEOM_PART_H_ */

@@ -26,6 +26,13 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <sys/diskmbr.h>
+#include <sys/gpt.h>
+#include <zlib.h>
+#define crc32(buf, len) crc32_z(0, (const Bytef *)(buf), (len))
+#else
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/diskmbr.h>
@@ -43,6 +50,8 @@
 #include <sys/systm.h>
 #include <sys/sysctl.h>
 #include <sys/uuid.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_int.h>
 #include <geom/part/g_part.h>
@@ -52,9 +61,11 @@
 FEATURE(geom_part_gpt, "GEOM partitioning class for GPT partitions support");
 
 SYSCTL_DECL(_kern_geom_part);
+#ifdef _KERNEL
 static SYSCTL_NODE(_kern_geom_part, OID_AUTO, gpt,
     CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "GEOM_PART_GPT GUID Partition Table");
+#endif
 
 static u_int allow_nesting = 0;
 SYSCTL_UINT(_kern_geom_part_gpt, OID_AUTO, allow_nesting,

@@ -26,6 +26,10 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#define GCTL_TABLE 1
+#else
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/endian.h>
@@ -40,6 +44,8 @@
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/uuid.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_ctl.h>
 #include <geom/geom_int.h>
@@ -2216,7 +2222,9 @@ g_part_start(struct bio *bp)
 	struct g_geom *gp;
 	struct g_part_entry *entry;
 	struct g_part_table *table;
+#ifdef _KERNEL
 	struct g_kerneldump *gkd;
+#endif
 	struct g_provider *pp;
 	void (*done_func)(struct bio *) = g_std_done;
 	char buf[64];
@@ -2284,6 +2292,7 @@ g_part_start(struct bio *bp)
 			done_func = g_part_get_physpath_done;
 			break;
 		}
+#ifdef _KERNEL
 		if (!strcmp("GEOM::kerneldump", bp->bio_attribute)) {
 			/*
 			 * Check that the partition is suitable for kernel
@@ -2309,6 +2318,7 @@ g_part_start(struct bio *bp)
 				gkd->length = pp->mediasize - gkd->offset;
 			gkd->offset += entry->gpe_offset;
 		}
+#endif
 		break;
 	default:
 		g_io_deliver(bp, EOPNOTSUPP);
