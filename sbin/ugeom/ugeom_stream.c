@@ -18,6 +18,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <libxo/xo.h>
+
 #include <geom/nop/g_nop.h>
 
 #include "core/geom.h"
@@ -26,8 +28,58 @@
 #include "ugeom_cli.h"
 
 #define	STREAM_BUFFER_SIZE	(1024 * 1024)
+#define	NOP_OPTSTRING_SIZE	(2 * G_OPT_MAX + 1)
 
 extern struct g_command gnop_class_commands[];
+
+static const char child_options[] = "+p:";
+
+static void
+nop_optstring(char *optstring)
+{
+	const struct g_option *option;
+
+	/* Each class option of gnop create takes a number or string. */
+	*optstring++ = '+';
+	for (option = gnop_class_commands[0].gc_options; option->go_name != NULL;
+	    option++) {
+		*optstring++ = option->go_char;
+		*optstring++ = ':';
+	}
+	*optstring = '\0';
+}
+
+bool
+ugeom_stream_inspect(int argc, char **argv)
+{
+	char nop_options[NOP_OPTSTRING_SIZE];
+	const char *options;
+	int ch, saved_opterr;
+	bool inspect;
+
+	/* Identify the output mode before opening the backing provider. */
+	saved_opterr = opterr;
+	opterr = 0;
+	inspect = false;
+	nop_optstring(nop_options);
+	for (argc--, argv++; argc > 0; argc -= optind, argv += optind) {
+		if (strcasecmp(argv[0], "inspect") == 0) {
+			if (argc != 1)
+				errx(1, "inspect must be the final stream step");
+			inspect = true;
+			break;
+		}
+		options = strcasecmp(argv[0], "nop") == 0 ?
+		    nop_options : child_options;
+		optind = optreset = 1;
+		while ((ch = getopt(argc, argv, options)) != -1 && ch != '?')
+			continue;
+		if (ch == '?')
+			break;
+	}
+	opterr = saved_opterr;
+	return (inspect);
+}
 
 static const char *
 provider_name(const char *name)
@@ -51,7 +103,7 @@ select_child(const char *parent, int argc, char **argv)
 
 	class_name = argv[0];
 	child = NULL;
-	while ((ch = getopt(argc, argv, "+p:")) != -1) {
+	while ((ch = getopt(argc, argv, child_options)) != -1) {
 		if (ch != 'p' || child != NULL || optarg[0] == '\0')
 			errx(1, "usage: %s [-p provider]", class_name);
 		child = provider_name(optarg);
@@ -106,7 +158,7 @@ stack_nop(const char *parent, int argc, char **argv)
 	const struct g_option *options;
 	struct gctl_req *req;
 	const char *message, *prefix;
-	char *name, optstring[2 * G_OPT_MAX + 1];
+	char *name, optstring[NOP_OPTSTRING_SIZE];
 	intmax_t values[G_OPT_MAX];
 	int64_t number;
 	uint32_t version = G_NOP_VERSION;
@@ -119,14 +171,8 @@ stack_nop(const char *parent, int argc, char **argv)
 	gctl_ro_param(req, "nargs", sizeof(nargs), &nargs);
 	gctl_ro_param(req, "arg0", -1, parent);
 
-	/* Each class option of gnop create takes a number or string. */
 	options = gnop_class_commands[0].gc_options;
-	optstring[0] = '+';
-	for (i = 0; options[i].go_name != NULL; i++) {
-		optstring[2 * i + 1] = options[i].go_char;
-		optstring[2 * i + 2] = ':';
-	}
-	optstring[2 * i + 1] = '\0';
+	nop_optstring(optstring);
 
 	prefix = parent;
 	while ((ch = getopt(argc, argv, optstring)) != -1) {
@@ -216,8 +262,8 @@ write_output(int fd, const char *target, const void *buf, size_t count)
 }
 
 int
-ugeom_cli_stream(int argc, char **argv, bool writing, off_t offset,
-    off_t length, int output, const char *output_path)
+ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
+    off_t offset, off_t length, int output, const char *output_path)
 {
 	char *current, *next;
 	const char *step, *target;
@@ -250,6 +296,26 @@ ugeom_cli_stream(int argc, char **argv, bool writing, off_t offset,
 	error = ugeom_info(current, &mediasize, &sectorsize);
 	if (error != 0)
 		errc(1, error, "%s", current);
+	if (inspect) {
+		FILE *fp;
+
+		fp = fdopen(output, "w");
+		if (fp == NULL)
+			err(1, "standard output");
+		xo_set_file(fp);
+		if (xo_open_container("provider") < 0 ||
+		    xo_emit("{Lcw:Name}{:name}\n"
+		    "{Lcw:Mediasize}{:mediasize/%jd}\n"
+		    "{Lcw:Sectorsize}{:sectorsize/%u}\n",
+		    current, (intmax_t)mediasize, sectorsize) < 0 ||
+		    xo_close_container("provider") < 0 || xo_finish() < 0)
+			errx(1, "write provider information to standard output");
+		xo_set_file(stdout);
+		if (fclose(fp) == EOF)
+			err(1, "standard output");
+		free(current);
+		return (0);
+	}
 	if (sectorsize == 0 || sectorsize > STREAM_BUFFER_SIZE ||
 	    offset > mediasize || offset % sectorsize != 0 ||
 	    (length >= 0 && (length % sectorsize != 0 ||

@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
-.Dd November 26, 2026
+.Dd November 27, 2026
 .Dt UGEOM 8
 .Os
 .Sh NAME
@@ -26,6 +26,7 @@
 .Ar provider
 .Oo Ar class Op Ar class-options
 .No ... Oc
+.Op Cm inspect Op Fl -libxo Ar options
 .Sh DESCRIPTION
 The
 .Nm
@@ -120,6 +121,25 @@ For example,
 .Cm nop Fl d Ar 50 Fl q Ar 100 Fl x Ar 100
 delays each read and write by 50 milliseconds before forwarding it.
 The layer disappears when the command exits.
+.It Cm inspect Op Fl -libxo Ar options
+Display the final provider's name, media size, and sector size on
+standard output.
+Both sizes are in bytes.
+This pseudo-class must be the final step.
+The command opens the backing provider read-only and exits without
+transferring provider data.
+Use
+.Fl -libxo Ar options
+to select an output format such as JSON or XML.
+See
+.Xr libxo 3 .
+.Cm inspect
+cannot be combined with
+.Fl w ,
+.Fl o ,
+.Fl O ,
+or
+.Fl n .
 .El
 .Pp
 The
@@ -166,11 +186,18 @@ ugeom stream disk.img disk0 part -p disk0p1 uzip \
     nop -d 50 -q 100 -x 100 > delayed.img
 .Ed
 .Pp
+Display the name and sizes of the temporary NOP provider.
+.Bd -literal -offset indent
+ugeom stream disk.img disk0p1 uzip nop inspect
+ugeom stream disk.img disk0p1 uzip nop inspect --libxo json,pretty
+.Ed
+.Pp
 Write one 512-byte sector to the start of a partition.
 .Bd -literal -offset indent
 ugeom stream disk.img -w -n 512 disk0p1 < sector.bin
 .Ed
 .Sh SEE ALSO
+.Xr libxo 3 ,
 .Xr geom 8 ,
 .Xr gnop 8 ,
 .Xr gpart 8

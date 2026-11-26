@@ -838,9 +838,11 @@ main(int argc, char *argv[])
 	provider_name = NULL;
 	tflag = false;
 
+#ifndef UGEOM_CLI
 	argc = xo_parse_args(argc, argv);
 	if (argc < 0)
 		return (argc);
+#endif
 
 	if (strcmp(getprogname(), "geom") == 0) {
 		while ((ch = getopt(argc, argv, "hp:t")) != -1) {

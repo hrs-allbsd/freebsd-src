@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <libxo/xo.h>
+
 #include <lib/libugeom/ugeom.h>
 #include "ugeom_cli.h"
 
@@ -23,7 +25,8 @@ usage(void)
 	    "       ugeom geom path [-w] [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
 	    "                    [-w | -o output] [-O offset] [-n bytes]\n"
-	    "                    provider [class [class-options] ...]\n");
+	    "                    provider [class [class-options] ...]\n"
+	    "                    [inspect [--libxo options]]\n");
 	exit(1);
 }
 
@@ -81,12 +84,16 @@ main(int argc, char **argv)
 	char *command, *end;
 	off_t length, offset;
 	unsigned long size;
-	bool geom, stream, writable;
+	bool geom, inspect, stream, writable;
 	int argind, ch, output;
+
+	argc = xo_parse_args(argc, argv);
+	if (argc < 0)
+		return (EXIT_FAILURE);
 
 	output_path = NULL;
 	length = -1;
-	offset = 0;
+	offset = -1;
 	size = 0;
 	writable = false;
 	if (argc < 3 || argv[1][0] == '-' || argv[2][0] == '-')
@@ -136,19 +143,28 @@ main(int argc, char **argv)
 	argv += argind;
 	if (argc == 0 || (output_path != NULL && writable))
 		usage();
+	inspect = stream && ugeom_stream_inspect(argc, argv);
+	if (inspect) {
+		if (writable || output_path != NULL || offset >= 0 || length >= 0)
+			errx(1, "inspect cannot be combined with -w, -o, -O, or -n");
+		argv[--argc] = NULL;
+	}
+	if (offset < 0)
+		offset = 0;
 	output = -1;
 	if (stream) {
 		if (!writable && output_path == NULL) {
-			if (isatty(STDOUT_FILENO))
-				errx(1, "standard output is a terminal; use "
-				    "-o output or redirect standard output");
+			if (!inspect && isatty(STDOUT_FILENO))
+				errx(1, "standard output is a terminal. Use "
+				    "-o output or redirect standard output. Use "
+				    "a final inspect step for provider information");
 			output = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
 			if (output < 0)
 				err(1, "save standard output");
 		}
 		/*
 		 * GEOM classes can print during taste and teardown.
-		 * Keep their diagnostics out of the binary stream.
+		 * Keep their diagnostics separate from the command output.
 		 */
 		if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
 			err(1, "redirect GEOM diagnostics");
@@ -158,8 +174,8 @@ main(int argc, char **argv)
 
 	open_session(path, writable, size);
 	if (stream)
-		return (ugeom_cli_stream(argc, argv, writable, offset, length,
-		    output, output_path));
+		return (ugeom_cli_stream(argc, argv, writable, inspect,
+		    offset, length, output, output_path));
 
 	/*
 	 * Reuse the slots consumed by the class name and session options
@@ -172,6 +188,7 @@ main(int argc, char **argv)
 	*--argv = geom_name;
 	argc++;
 	setprogname("geom");
+	xo_set_program("geom");
 	optind = optreset = 1;
 	return (ugeom_geom_main(argc, argv));
 }
