@@ -230,6 +230,7 @@ _LIBRARIES=	\
 		termcapw \
 		tinfow \
 		ufs \
+		ugeom \
 		ugidfw \
 		ukern \
 		ulog \
@@ -447,6 +448,7 @@ _DP_pthread=	${_DP_thr}
 .endif
 _DP_tacplus=	md pam
 _DP_ucl=	m
+_DP_ugeom=	pthread sbuf ukern
 _DP_ukern=	pthread sbuf
 _DP_ulog=	md
 _DP_unbound=	ssl crypto pthread

@@ -3,6 +3,8 @@
 
 .include <src.opts.mk>
 
+PACKAGE=	geom
+NO_SHARED?=	NO
 PROG=		ugeom
 MAN=		ugeom.8
 WARNS?=		2
@@ -23,11 +25,11 @@ CFLAGS+=	-DUGEOM_CLI -DSTATIC_GEOM_CLASSES -I${.CURDIR} -I${SRCTOP} \
 		-I${GEOM_CMD} -I${GEOM_CMD}/core -I${LIBGEOM}
 UGEOM_MODULE_DIR?= /lib/ugeom
 CFLAGS+=	-DUGEOM_MODULE_DIR=\"${UGEOM_MODULE_DIR}\"
-LIBUGEOM?=	${UGEOM}/libugeom.so
+.if defined(LIBUGEOM)
+LDADD_ugeom=	${LIBUGEOM}
 LDFLAGS+=	-Wl,-rpath,${LIBUGEOM:H}
-DPADD+=		${LIBUGEOM}
-LDADD+=		${LIBUGEOM}
-LIBADD=		bsdxml geom md pthread sbuf util xo z
+.endif
+LIBADD=		bsdxml geom md pthread sbuf ugeom util xo z
 
 HAS_TESTS=	yes
 SUBDIR.${MK_TESTS}+= tests

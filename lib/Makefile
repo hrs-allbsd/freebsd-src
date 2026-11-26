@@ -117,6 +117,10 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	ncurses \
 	nss_tacplus
 
+.if !defined(COMPAT_libcompat)
+SUBDIR+=	libukern libugeom libugeom/modules
+.endif
+
 # Inter-library dependencies.  When the makefile for a library contains LDADD
 # libraries, those libraries should be listed as build order dependencies here.
 
@@ -149,6 +153,9 @@ SUBDIR_DEPEND_libsmb= libkiconv
 # See comment above about libssp_nonshared
 SUBDIR_DEPEND_libsys= libcompiler_rt libssp_nonshared
 SUBDIR_DEPEND_libtacplus= libmd
+SUBDIR_DEPEND_libugeom= libthr libsbuf libukern
+SUBDIR_DEPEND_libugeom/modules= libugeom libufs liblzma libz libzstd
+SUBDIR_DEPEND_libukern= libthr libsbuf
 SUBDIR_DEPEND_libulog= libmd
 SUBDIR_DEPEND_libunbound= ${_libldns}
 SUBDIR_DEPEND_liblzma= libthr

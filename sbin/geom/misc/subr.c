@@ -252,7 +252,7 @@ metadata_provider_read(struct metadata_provider *mp, unsigned char *sector)
 	ssize_t n;
 
 	n = pread(mp->fd, sector, mp->sectorsize, offset);
-	return (n < 0 ? errno : n == mp->sectorsize ? 0 : EIO);
+	return (n < 0 ? errno : (size_t)n == mp->sectorsize ? 0 : EIO);
 #endif
 }
 
@@ -271,7 +271,7 @@ metadata_provider_write(struct metadata_provider *mp,
 	n = pwrite(mp->fd, sector, mp->sectorsize, offset);
 	if (n < 0)
 		return (errno);
-	if (n != mp->sectorsize)
+	if ((size_t)n != mp->sectorsize)
 		return (EIO);
 	(void)g_flush(mp->fd);
 	return (0);

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
 
+PACKAGE=	geom
 LIB=		ugeom
 SHLIB_MAJOR=	1
 SHLIBDIR?=	/lib
@@ -13,10 +14,10 @@ GEOM=		${SRCTOP}/sys/geom
 .include "${.CURDIR}/geom-includes.mk"
 
 UKERN=		${SRCTOP}/lib/libukern
-LIBUKERN?=	${UKERN}/libukern.so
-DPADD+=		${LIBUKERN}
-LDADD+=		${LIBUKERN}
+.if defined(LIBUKERN)
+LDADD_ukern=	${LIBUKERN}
 LDFLAGS+=	-Wl,-rpath,${LIBUKERN:H}
+.endif
 .PATH: ${GEOM} ${SRCTOP}/sys/kern
 
 SRCS=		ugeom.c ugeom_compat.c ugeom_module.c geom_ctl.c geom_dump.c \
@@ -24,6 +25,6 @@ SRCS=		ugeom.c ugeom_compat.c ugeom_module.c geom_ctl.c geom_dump.c \
 CFLAGS+=	-Wno-sign-compare -Wno-missing-field-initializers
 CFLAGS+=	-fPIC -DUSERMODE -I${.CURDIR} -I${UKERN} -I${SRCTOP} \
 		-idirafter ${SRCTOP}/sys
-LIBADD=		pthread sbuf
+LIBADD=		pthread sbuf ukern
 
 .include <bsd.lib.mk>

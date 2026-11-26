@@ -119,6 +119,8 @@
         ..
         nvmecontrol     tags=package=nvme-tools
         ..
+        ugeom           tags=package=geom
+        ..
     ..
     libexec             tags=package=clibs
         resolvconf      tags=package=resolvconf

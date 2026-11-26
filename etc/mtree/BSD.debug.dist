@@ -20,6 +20,8 @@
             ..
             nvmecontrol
             ..
+            ugeom
+            ..
         ..
         libexec
         ..

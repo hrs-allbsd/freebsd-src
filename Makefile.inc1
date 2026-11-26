@@ -3430,6 +3430,12 @@ _prebuild_libs=	${_kerberos5_lib_libasn1} \
 _prebuild_libs+= lib/libregex
 .endif
 
+.if !defined(COMPAT_libcompat)
+_prebuild_libs+= lib/libukern lib/libugeom
+lib/libukern__L: lib/libthr__L lib/libsbuf__L
+lib/libugeom__L: lib/libthr__L lib/libsbuf__L lib/libukern__L
+.endif
+
 lib/libgeom__L: lib/libexpat__L lib/libsbuf__L
 lib/libkldelf__L: lib/libelf__L
 lib/libkvm__L: lib/libelf__L

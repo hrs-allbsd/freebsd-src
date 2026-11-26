@@ -7,7 +7,7 @@ SHLIB_NAME=	ugeom_part.so
 .PATH: ${GEOM}/part
 .PATH.m: ${GEOM}/part
 SRCS=		module.c g_part.c g_part_gpt.c g_part_if.c g_part_if.h
-LIBADD=		sbuf z
+LIBADD+=	sbuf z
 
 CLEANFILES+=	g_part_if.c g_part_if.h
 

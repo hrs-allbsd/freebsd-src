@@ -64,6 +64,7 @@ SUBDIR=adjkerntz \
 	swapon \
 	sysctl \
 	tunefs \
+	ugeom \
 	umbctl \
 	umount
 

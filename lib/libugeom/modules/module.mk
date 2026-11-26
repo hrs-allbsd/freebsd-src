@@ -7,19 +7,21 @@ GEOM=		${SRCTOP}/sys/geom
 .include "${.PARSEDIR}/../geom-includes.mk"
 
 UKERN=		${SRCTOP}/lib/libukern
-LIBUKERN?=	${UKERN}/libukern.so
-DPADD+=		${LIBUKERN}
-LDADD+=		${LIBUKERN}
+.if defined(LIBUKERN)
+LDADD_ukern=	${LIBUKERN}
 LDFLAGS+=	-Wl,-rpath,${LIBUKERN:H}
+.endif
+.if defined(LIBUGEOM)
+LDADD_ugeom=	${LIBUGEOM}
+.endif
+PACKAGE=	geom
 SHLIBDIR=	/lib/ugeom
 MK_PROFILE=	no
 WARNS?=		2
 CFLAGS+=	-Wno-sign-compare -Wno-missing-field-initializers
 CFLAGS+=	-DUSERMODE -I${UGEOM} -I${.OBJDIR} -I${UKERN} -I${SRCTOP} \
 		-idirafter ${SRCTOP}/sys
-LIBUGEOM?=	${UGEOM}/libugeom.so
-DPADD+=		${LIBUGEOM}
-LDADD+=		${LIBUGEOM}
+LIBADD+=	ugeom ukern
 LDFLAGS+=	-Wl,-z,defs
 
 AWK?=		awk

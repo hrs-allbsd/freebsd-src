@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
 
+PACKAGE=	geom
 LIB=		ukern
 SHLIB_MAJOR=	1
 SHLIBDIR?=	/lib
