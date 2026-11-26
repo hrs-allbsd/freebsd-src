@@ -27,6 +27,11 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#include <time.h>
+#else
 #include <sys/param.h>
 #include <sys/ctype.h>
 #include <sys/systm.h>
@@ -38,6 +43,8 @@
 #include <sys/sbuf.h>
 #include <sys/sysctl.h>
 #include <sys/malloc.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
 #include <geom/nop/g_nop.h>
@@ -74,11 +81,13 @@ struct g_class g_nop_class = {
 	.start = g_nop_start,
 };
 
+#ifdef _KERNEL
 struct g_nop_delay {
 	struct callout			 dl_cal;
 	struct bio			*dl_bio;
 	TAILQ_ENTRY(g_nop_delay)	 dl_next;
 };
+#endif
 
 static bool
 g_nop_verify_nprefix(const char *name)
@@ -126,6 +135,7 @@ g_nop_resize(struct g_consumer *cp)
 		g_resize_provider(pp, size);
 }
 
+#ifdef _KERNEL
 static int
 g_nop_dumper(void *priv, void *virtual, off_t offset, size_t length)
 {
@@ -162,6 +172,7 @@ g_nop_kerneldump(struct bio *bp, struct g_nop_softc *sc)
 	g_io_deliver(bp, 0);
 }
 
+#endif
 static void
 g_nop_pass(struct bio *cbp, struct g_geom *gp)
 {
@@ -170,6 +181,7 @@ g_nop_pass(struct bio *cbp, struct g_geom *gp)
 	g_io_request(cbp, LIST_FIRST(&gp->consumer));
 }
 
+#ifdef _KERNEL
 static void
 g_nop_pass_timeout(void *data)
 {
@@ -190,6 +202,7 @@ g_nop_pass_timeout(void *data)
 
 	g_free(data);
 }
+#endif
 
 static void
 g_nop_start(struct bio *bp)
@@ -238,8 +251,10 @@ g_nop_start(struct bio *bp)
 		if (sc->sc_physpath &&
 		    g_handleattr_str(bp, "GEOM::physpath", sc->sc_physpath))
 			;
+#ifdef _KERNEL
 		else if (strcmp(bp->bio_attribute, "GEOM::kerneldump") == 0)
 			g_nop_kerneldump(bp, sc);
+#endif
 		else
 			/*
 			 * Fallthrough to forwarding the GETATTR down to the
@@ -288,6 +303,16 @@ g_nop_start(struct bio *bp)
 	KASSERT(pp != NULL, ("NULL pp"));
 	cbp->bio_to = pp;
 
+#ifndef _KERNEL
+	if (delayprob > 0 && arc4random() % 100 < delayprob) {
+		struct timespec delay;
+
+		delay.tv_sec = delaytime / 1000;
+		delay.tv_nsec = (delaytime % 1000) * 1000000;
+		while (nanosleep(&delay, &delay) == -1 && errno == EINTR)
+			continue;
+	}
+#else
 	if (delayprob > 0) {
 		struct g_nop_delay *gndelay;
 		u_int rval;
@@ -312,6 +337,7 @@ g_nop_start(struct bio *bp)
 			}
 		}
 	}
+#endif
 
 	g_nop_pass(cbp, gp);
 }
@@ -423,7 +449,16 @@ g_nop_create(struct gctl_req *req, struct g_class *mp, struct g_provider *pp,
 	sc->sc_stripesize = stripesize;
 	sc->sc_stripeoffset = stripeoffset;
 	if (physpath && strcmp(physpath, G_NOP_PHYSPATH_PASSTHROUGH)) {
+#ifndef _KERNEL
+	{
+		size_t len = strnlen(physpath, MAXPATHLEN);
+
+		sc->sc_physpath = g_malloc(len + 1, M_WAITOK | M_ZERO);
+		memcpy(sc->sc_physpath, physpath, len);
+	}
+#else
 		sc->sc_physpath = strndup(physpath, MAXPATHLEN, M_GEOM);
+#endif
 	} else
 		sc->sc_physpath = NULL;
 	sc->sc_error = ioerror;
@@ -444,7 +479,9 @@ g_nop_create(struct gctl_req *req, struct g_class *mp, struct g_provider *pp,
 	sc->sc_cmd2s = 0;
 	sc->sc_readbytes = 0;
 	sc->sc_wrotebytes = 0;
+#ifdef _KERNEL
 	TAILQ_INIT(&sc->sc_head_delay);
+#endif
 	mtx_init(&sc->sc_lock, "gnop lock", NULL, MTX_DEF);
 	gp->softc = sc;
 
@@ -487,8 +524,10 @@ g_nop_providergone(struct g_provider *pp)
 	struct g_geom *gp = pp->geom;
 	struct g_nop_softc *sc = gp->softc;
 
+#ifdef _KERNEL
 	KASSERT(TAILQ_EMPTY(&sc->sc_head_delay),
 	    ("delayed request list is not empty"));
+#endif
 
 	gp->softc = NULL;
 	free(sc->sc_physpath, M_GEOM);

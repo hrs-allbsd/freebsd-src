@@ -191,7 +191,7 @@ g_zoned_nzones(off_t mediasize, off_t zonesize, u_int secsize)
 	return ((uint32_t)nzones);
 }
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 #define	G_ZONED_DEBUG(lvl, ...) \
     _GEOM_DEBUG("GEOM_ZONED", g_zoned_debug, (lvl), NULL, __VA_ARGS__)
 #define	G_ZONED_LOGREQLVL(lvl, bp, ...) \

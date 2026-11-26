@@ -26,6 +26,10 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -37,6 +41,8 @@
 #include <sys/sbuf.h>
 #include <sys/sysctl.h>
 #include <sys/malloc.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
 #include <geom/geom_disk.h>
@@ -253,6 +259,7 @@ g_concat_rotation_rate(struct bio *bp)
 	g_handleattr(bp, "GEOM::rotation_rate", &rr, sizeof(rr));
 }
 
+#ifdef _KERNEL
 static void
 g_concat_kernel_dump(struct bio *bp)
 {
@@ -286,6 +293,7 @@ g_concat_kernel_dump(struct bio *bp)
 	G_CONCAT_DEBUG(1, "Kernel dump will go to %s.",
 	    disk->d_consumer->provider->name);
 }
+#endif
 
 static void
 g_concat_done(struct bio *bp)
@@ -379,10 +387,13 @@ g_concat_start(struct bio *bp)
 		g_concat_passdown(sc, bp);
 		goto end;
 	case BIO_GETATTR:
+#ifdef _KERNEL
 		if (strcmp("GEOM::kerneldump", bp->bio_attribute) == 0) {
 			g_concat_kernel_dump(bp);
 			goto end;
-		} else if (strcmp("GEOM::candelete", bp->bio_attribute) == 0) {
+		} else
+#endif
+		if (strcmp("GEOM::candelete", bp->bio_attribute) == 0) {
 			g_concat_candelete(bp);
 			goto end;
 		} else if (strcmp("GEOM::rotation_rate",

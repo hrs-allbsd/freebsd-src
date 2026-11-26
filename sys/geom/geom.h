@@ -424,10 +424,10 @@ g_free(void *ptr)
 
 #ifdef USERMODE
 #define DECLARE_GEOM_CLASS(class, name)			\
-int name##_register(void);				\
-int name##_register(void)				\
+int name##_usermode_event(int);				\
+int name##_usermode_event(int event)			\
 {							\
-	return (g_modevent(NULL, MOD_LOAD, &class));	\
+	return (g_modevent(NULL, event, &class));	\
 }
 #else
 #define DECLARE_GEOM_CLASS(class, name) 			\

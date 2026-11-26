@@ -38,7 +38,7 @@
  */
 #define G_NOP_PHYSPATH_PASSTHROUGH "\255"
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 #define	G_NOP_DEBUG(lvl, ...) \
     _GEOM_DEBUG("GEOM_NOP", g_nop_debug, (lvl), NULL, __VA_ARGS__)
 #define G_NOP_LOGREQLVL(lvl, bp, ...) \
@@ -74,7 +74,9 @@ struct g_nop_softc {
 	uintmax_t		 sc_wrotebytes;
 	char			*sc_physpath;
 	struct mtx		 sc_lock;
+#ifndef USERMODE
 	struct g_nop_delay_head	 sc_head_delay;
+#endif
 };
 #endif	/* _KERNEL */
 

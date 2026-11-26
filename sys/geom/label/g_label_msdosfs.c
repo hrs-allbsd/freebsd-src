@@ -27,10 +27,14 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>

@@ -1,17 +1,24 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
+#include <sys/param.h>
+#include <sys/module.h>
+
+#include <errno.h>
+
 #include "ugeom_module.h"
 
-int g_part_register(void);
+int g_part_usermode_event(int);
 int g_part_gpt_register(void);
 
 static int
-part_load(void)
+part_modevent(int event)
 {
 	int error;
 
-	error = g_part_register();
+	if (event != MOD_LOAD)
+		return (EOPNOTSUPP);
+	error = g_part_usermode_event(event);
 	if (error == 0)
 		error = g_part_gpt_register();
 	return (error);
@@ -20,5 +27,5 @@ part_load(void)
 const struct ugeom_module ugeom_module = {
 	.version = UGEOM_MODULE_VERSION,
 	.name = "PART",
-	.load = part_load,
+	.modevent = part_modevent,
 };

@@ -27,6 +27,13 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <sys/disklabel.h>
+#include <ufs/ufs/dinode.h>
+#include <ufs/ffs/fs.h>
+#include <libufs.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/disklabel.h>
@@ -38,6 +45,7 @@
 #include <ufs/ufs/quota.h>
 #include <ufs/ufs/extattr.h>
 #include <ufs/ffs/ffs_extern.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
@@ -50,8 +58,13 @@
  * G_LABEL_UFS_CMP returns true if difference between provider mediasize
  * and filesystem size is less than G_LABEL_UFS_MAXDIFF sectors
  */
+#ifndef _KERNEL
+#define G_LABEL_UFS_ABS(value) imaxabs(value)
+#else
+#define G_LABEL_UFS_ABS(value) abs(value)
+#endif
 #define	G_LABEL_UFS_CMP(prov, fsys, size) 				   \
-	( abs( ((fsys)->size) - ( (prov)->mediasize / (fsys)->fs_fsize ))  \
+	( G_LABEL_UFS_ABS( ((fsys)->size) - ( (prov)->mediasize / (fsys)->fs_fsize ))  \
 				< G_LABEL_UFS_MAXDIFF )
 #define	G_LABEL_UFS_MAXDIFF	0x100
 
@@ -138,8 +151,13 @@ g_label_ufs_taste_common(struct g_consumer *cp, char *label, size_t size, int wh
 	fs = NULL;
 	KASSERT(pp->sectorsize != 0, ("Tasting a disk with 0 sectorsize"));
 	if (SBLOCKSIZE % pp->sectorsize != 0 || ffs_sbget(cp, &fs, UFS_STDSB,
-	    UFS_NOHASHFAIL | UFS_NOCSUM | UFS_NOMSG, M_GEOM, g_use_g_read_data)
-	    != 0) {
+	    UFS_NOHASHFAIL | UFS_NOCSUM | UFS_NOMSG,
+#ifndef _KERNEL
+	    "ugeom",
+#else
+	    M_GEOM,
+#endif
+	    g_use_g_read_data) != 0) {
 		KASSERT(fs == NULL,
 		    ("g_label_ufs_taste_common: non-NULL fs %p\n", fs));
 		return;

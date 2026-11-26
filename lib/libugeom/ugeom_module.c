@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
+#include <sys/param.h>
+#include <sys/module.h>
 #include <sys/queue.h>
 
 #include <dirent.h>
@@ -72,7 +74,8 @@ load_module(struct module_list *pending, const char *directory,
 		goto fail;
 	}
 	if (module->name == NULL || module->name[0] == '\0' ||
-	    module->load == NULL || (module->flags & ~UGEOM_MODULE_WRITABLE) != 0) {
+	    module->modevent == NULL ||
+	    (module->flags & ~(UGEOM_MODULE_WRITABLE | UGEOM_MODULE_UNLOAD)) != 0) {
 		detail = "invalid module descriptor";
 		error = EINVAL;
 		goto fail;
@@ -154,7 +157,7 @@ ugeom_start_modules(bool writable)
 	TAILQ_FOREACH(entry, &modules, link) {
 		if (!writable && (entry->module->flags & UGEOM_MODULE_WRITABLE) != 0)
 			continue;
-		error = entry->module->load();
+		error = entry->module->modevent(MOD_LOAD);
 		if (error != 0) {
 			snprintf(module_error, sizeof(module_error), "%s: %s",
 			    entry->module->name, strerror(error));
@@ -172,7 +175,8 @@ ugeom_stop_modules(void)
 
 	/* Registered class and scheme definitions stay mapped until exit. */
 	TAILQ_FOREACH_REVERSE(entry, &modules, module_list, link) {
-		if (entry->active && entry->module->shutdown != NULL)
-			entry->module->shutdown();
+		if (entry->active &&
+		    (entry->module->flags & UGEOM_MODULE_UNLOAD) != 0)
+			(void)entry->module->modevent(MOD_UNLOAD);
 	}
 }

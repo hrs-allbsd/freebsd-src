@@ -24,6 +24,9 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/types.h>
 #include <sys/param.h>
 #include <sys/lock.h>
@@ -33,6 +36,7 @@
 #include <sys/sched.h>
 #include <sys/kthread.h>
 #include <sys/malloc.h>
+#endif
 
 #include <geom/uzip/g_uzip.h>
 #include <geom/uzip/g_uzip_softc.h>
@@ -54,7 +58,11 @@ g_uzip_wrkthr(void *arg)
 		if (sc->wrkthr_flags & GUZ_SHUTDOWN) {
 			sc->wrkthr_flags |= GUZ_EXITING;
 			mtx_unlock(&sc->queue_mtx);
+#ifndef _KERNEL
+			return;
+#else
 			kproc_exit(0);
+#endif
 		}
 		bp = bioq_takefirst(&sc->bio_queue);
 		if (!bp) {

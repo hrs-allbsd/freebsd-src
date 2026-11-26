@@ -25,6 +25,10 @@
 
 #define	EXTERR_CATEGORY	EXTERR_CAT_GEOMZONED
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bio.h>
@@ -38,6 +42,7 @@
 #include <sys/mutex.h>
 #include <sys/sbuf.h>
 #include <sys/sysctl.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
@@ -54,10 +59,15 @@ static u_int g_zoned_debug = 0;
 SYSCTL_UINT(_kern_geom_zoned, OID_AUTO, debug, CTLFLAG_RW, &g_zoned_debug, 0,
     "Debug level");
 
+#ifndef _KERNEL
+#define G_ZONED_EXTERR(bp, error, ...) (error)
+#else
 #define	G_ZONED_EXTERR(bp, error, ...)	({				\
 	(bp)->bio_flags |= BIO_EXTERR;					\
 	EXTERROR_KE(&(bp)->bio_exterr, (error), __VA_ARGS__);		\
 })
+#endif
+
 
 static g_access_t g_zoned_access;
 static g_ctl_req_t g_zoned_config;

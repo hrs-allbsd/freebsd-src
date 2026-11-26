@@ -26,12 +26,17 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <zlib.h>
+#else
 #include <sys/types.h>
 #include <sys/systm.h>
 #include <sys/malloc.h>
 
 #include <contrib/zlib/zlib.h>
 #include <dev/zlib/zcalloc.h>
+#endif
 
 #include <geom/uzip/g_uzip.h>
 #include <geom/uzip/g_uzip_dapi.h>

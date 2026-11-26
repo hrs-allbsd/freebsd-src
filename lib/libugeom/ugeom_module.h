@@ -4,20 +4,20 @@
 #ifndef _UGEOM_MODULE_H_
 #define	_UGEOM_MODULE_H_
 
-#define	UGEOM_MODULE_VERSION	1
+#define	UGEOM_MODULE_VERSION	2
 #define	UGEOM_MODULE_WRITABLE	0x01
+#define	UGEOM_MODULE_UNLOAD	0x02
 
 /*
  * An engine module exports ugeom_module. The GEOM structures and functions
- * used by load() are private and must come from the same FreeBSD source tree.
- * shutdown(), if supplied, stops class workers before provider teardown.
+ * used by modevent() are private and must come from the same FreeBSD source
+ * tree.  UGEOM_MODULE_UNLOAD requests MOD_UNLOAD before disk teardown.
  */
 struct ugeom_module {
 	unsigned int version;
 	const char *name;
 	unsigned int flags;
-	int (*load)(void);
-	void (*shutdown)(void);
+	int (*modevent)(int);
 };
 
 extern const struct ugeom_module ugeom_module;

@@ -25,22 +25,28 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/sysctl.h>
+#endif
 
 #include <geom/uzip/g_uzip.h>
 #include <geom/uzip/g_uzip_dapi.h>
 #include <geom/uzip/g_uzip_zstd.h>
 
+#ifdef _KERNEL
 /*
  * We don't actually need any static-link ABI, just want to use "experimental"
  * custom malloc/free APIs.
  */
 #define ZSTD_STATIC_LINKING_ONLY
+#endif
 #include <contrib/zstd/lib/zstd.h>
 
 FEATURE(geom_uzip_zstd, "g_uzip Zstd support");
@@ -111,6 +117,7 @@ guz_zstd_rewind(struct g_uzip_dapi *zpp, const char *gp_name)
 	return (0);
 }
 
+#ifdef _KERNEL
 static void *
 zstd_alloc(void *opaque, size_t size)
 {
@@ -129,6 +136,8 @@ static const ZSTD_customMem zstd_guz_alloc = {
 	.opaque = M_GEOM_UZIP,
 };
 
+#endif
+
 struct g_uzip_dapi *
 g_uzip_zstd_ctor(uint32_t blksz)
 {
@@ -136,9 +145,17 @@ g_uzip_zstd_ctor(uint32_t blksz)
 
 	sc = malloc(sizeof(*sc), M_GEOM_UZIP, M_WAITOK | M_ZERO);
 
+#ifndef _KERNEL
+	sc->guz_dctx = ZSTD_createDCtx();
+#else
 	sc->guz_dctx = ZSTD_createDCtx_advanced(zstd_guz_alloc);
+#endif
 	if (sc->guz_dctx == NULL) {
+#ifndef _KERNEL
+		printf("%s: ZSTD_createDCtx failed\n", __func__);
+#else
 		printf("%s: ZSTD_createDCtx_advanced failed\n", __func__);
+#endif
 		free(sc, M_GEOM_UZIP);
 		return (NULL);
 	}

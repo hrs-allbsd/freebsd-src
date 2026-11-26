@@ -45,7 +45,11 @@ struct g_uzip_softc {
 
 	g_uzip_do_t uzip_do;
 
+#ifdef USERMODE
+	pthread_t worker;
+#else
 	struct proc *procp;
+#endif
 	struct bio_queue_head bio_queue; 
 	struct mtx queue_mtx;
 	unsigned wrkthr_flags;

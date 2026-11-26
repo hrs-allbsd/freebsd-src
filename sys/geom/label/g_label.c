@@ -26,6 +26,11 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#define GEOM_LABEL 1
+#else
 #include <sys/cdefs.h>
 #include "opt_geom.h"
 
@@ -42,6 +47,8 @@
 #include <sys/sbuf.h>
 #include <sys/stddef.h>
 #include <sys/sysctl.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
 #include <geom/geom_slice.h>

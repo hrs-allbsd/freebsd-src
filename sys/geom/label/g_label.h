@@ -44,7 +44,7 @@
  */
 #define	G_LABEL_VERSION		2
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 extern u_int g_label_debug;
 
 #define G_LABEL_DEBUG(lvl, ...) \

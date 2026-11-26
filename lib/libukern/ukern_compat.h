@@ -43,6 +43,10 @@ struct sx {
 
 struct malloc_type;
 
+#define	MALLOC_DECLARE(type)	extern struct malloc_type *type
+#define	MALLOC_DEFINE(type, shortdesc, longdesc) \
+	struct malloc_type *type __unused
+
 #define	KASSERT(test, message)	assert(test)
 #define	MPASS(test)		assert(test)
 #define	M_WAITOK		0x01
@@ -56,6 +60,7 @@ struct malloc_type;
 void	ukern_panic(const char *, ...) __dead2 __printflike(1, 2);
 #define	__diagused
 #define	__read_mostly
+#define	MODULE_DEPEND(...)
 #define	MODULE_VERSION(...)
 
 #define	cold			0
@@ -70,7 +75,9 @@ void	ukern_panic(const char *, ...) __dead2 __printflike(1, 2);
 #define FEATURE(...)
 #define CTASSERT(test) _Static_assert(test, #test)
 #define	SYSCTL_DECL(...)
-#define	SYSCTL_NODE(...)
+/* Accept a leading static without emitting a sysctl registration. */
+#define	SYSCTL_NODE(parent, nbr, name, ...) \
+	void ukern_sysctl##parent##_##name(void) __unused
 #define	SYSCTL_INT(...)
 #define	SYSCTL_BOOL(...)
 #define	SYSCTL_PROC(...)
@@ -90,6 +97,10 @@ void	ukern_panic(const char *, ...) __dead2 __printflike(1, 2);
 #define	TSUNWAIT(...)
 #define	TSHOLD(...)
 #define	TSRELEASE(...)
+/* Kernel scheduler operations have no userland equivalent here. */
+#define	thread_lock(td)		((void)0)
+#define	sched_prio(td, prio)	((void)0)
+#define	thread_unlock(td)	((void)0)
 #define	THREAD_NO_SLEEPING()
 #define	THREAD_SLEEPING_OK()
 

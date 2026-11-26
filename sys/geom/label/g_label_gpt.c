@@ -26,6 +26,11 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <geom/geom_dbg.h>
+#include <sys/gpt.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -33,6 +38,7 @@
 #include <sys/kobj.h>
 #include <sys/gpt.h>
 #include <sys/sbuf.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/label/g_label.h>

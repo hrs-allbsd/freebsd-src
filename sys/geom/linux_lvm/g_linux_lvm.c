@@ -26,6 +26,10 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#else
 #include <sys/cdefs.h>
 #include <sys/ctype.h>
 #include <sys/param.h>
@@ -36,10 +40,13 @@
 #include <sys/queue.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
+#ifdef _KERNEL
 #include <sys/endian.h>
+#endif
 
 #include <geom/linux_lvm/g_linux_lvm.h>
 
@@ -297,7 +304,7 @@ g_llvm_start(struct bio *bp)
 			chunk_index = offset / chunk_size; /* round downwards */
 			in_chunk_offset = offset % chunk_size;
 			in_chunk_length =
-			    min(length, chunk_size - in_chunk_offset);
+			    MIN(length, chunk_size - in_chunk_offset);
 
 			/* XXX could be faster */
 			LIST_FOREACH(sg, &lv->lv_segs, sg_next) {

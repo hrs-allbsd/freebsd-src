@@ -27,6 +27,10 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#else
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/kernel.h>
@@ -37,12 +41,15 @@
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <sys/types.h>
+#endif
 
 #include <geom/geom.h>
 
 #define	G_ZERO_CLASS_NAME	"ZERO"
 
+#ifdef _KERNEL
 static int	g_zero_byte_sysctl(SYSCTL_HANDLER_ARGS);
+#endif
 
 SYSCTL_DECL(_kern_geom);
 static SYSCTL_NODE(_kern_geom, OID_AUTO, zero, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
@@ -52,7 +59,9 @@ SYSCTL_INT(_kern_geom_zero, OID_AUTO, clear,
     CTLFLAG_RWTUN, &g_zero_clear, 0,
     "Clear read data buffer");
 static int g_zero_byte = 0;
+#ifdef _KERNEL
 static uint8_t g_zero_buffer[PAGE_SIZE];
+#endif
 SYSCTL_PROC(_kern_geom_zero, OID_AUTO, byte,
     CTLTYPE_INT | CTLFLAG_RWTUN | CTLFLAG_MPSAFE, &g_zero_byte, 0,
     g_zero_byte_sysctl, "I",
@@ -60,6 +69,7 @@ SYSCTL_PROC(_kern_geom_zero, OID_AUTO, byte,
 
 static struct g_provider *gpp;
 
+#ifdef _KERNEL
 static int
 g_zero_byte_sysctl(SYSCTL_HANDLER_ARGS)
 {
@@ -113,6 +123,7 @@ g_zero_fill_pages(struct bio *bp)
 }
 
 
+#endif
 static void
 g_zero_start(struct bio *bp)
 {
@@ -121,9 +132,11 @@ g_zero_start(struct bio *bp)
 	switch (bp->bio_cmd) {
 	case BIO_READ:
 		if (g_zero_clear) {
+#ifdef _KERNEL
 			if ((bp->bio_flags & BIO_UNMAPPED) != 0)
 				g_zero_fill_pages(bp);
 			else
+#endif
 				memset(bp->bio_data, g_zero_byte,
 				    bp->bio_length);
 		}
@@ -152,8 +165,10 @@ g_zero_init(struct g_class *mp)
 	gp->start = g_zero_start;
 	gp->access = g_std_access;
 	gpp = pp = g_new_providerf(gp, "%s", gp->name);
+#ifdef _KERNEL
 	pp->flags |= G_PF_ACCEPT_UNMAPPED | G_PF_DIRECT_SEND |
 	    G_PF_DIRECT_RECEIVE;
+#endif
 	pp->mediasize = 1152921504606846976LLU;
 	pp->sectorsize = 512;
 	g_error_provider(pp, 0);

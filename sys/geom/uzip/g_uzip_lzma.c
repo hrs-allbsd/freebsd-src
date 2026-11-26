@@ -27,11 +27,16 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <lzma.h>
+#else
 #include <sys/types.h>
 #include <sys/malloc.h>
 #include <sys/systm.h>
 
 #include <contrib/xz-embedded/linux/include/linux/xz.h>
+#endif
 
 #include <geom/uzip/g_uzip.h>
 #include <geom/uzip/g_uzip_dapi.h>
@@ -41,8 +46,10 @@ struct g_uzip_lzma {
 	struct g_uzip_dapi pub;
 	uint32_t blksz;
 	/* XZ decoder structs */
+#ifdef _KERNEL
 	struct xz_buf b;
 	struct xz_dec *s;
+#endif
 };
 
 static int g_uzip_lzma_nop(struct g_uzip_dapi *, const char *);
@@ -53,10 +60,12 @@ g_uzip_lzma_free(struct g_uzip_dapi *lzpp)
 	struct g_uzip_lzma *lzp;
 
 	lzp = (struct g_uzip_lzma *)lzpp->pvt;
+#ifdef _KERNEL
 	if (lzp->s != NULL) {
 		xz_dec_end(lzp->s);
 		lzp->s = NULL;
 	}
+#endif
 
 	free(lzp, M_GEOM_UZIP);
 }
@@ -66,10 +75,20 @@ g_uzip_lzma_decompress(struct g_uzip_dapi *lzpp, const char *gp_name,
     void *ibp, size_t ilen, void *obp)
 {
 	struct g_uzip_lzma *lzp;
+#ifndef _KERNEL
+	uint64_t memlimit = 64 * 1024 * 1024;
+	size_t in_pos = 0, out_pos = 0;
+#else
 	int err;
+#endif
 
 	lzp = (struct g_uzip_lzma *)lzpp->pvt;
 
+#ifndef _KERNEL
+	return (lzma_stream_buffer_decode(&memlimit, 0, NULL, ibp, &in_pos,
+	    ilen, obp, &out_pos, lzp->blksz) != LZMA_OK ||
+	    out_pos != lzp->blksz);
+#else
 	lzp->b.in = ibp;
 	lzp->b.out = obp;
 	lzp->b.in_pos = lzp->b.out_pos = 0;
@@ -85,6 +104,7 @@ g_uzip_lzma_decompress(struct g_uzip_dapi *lzpp, const char *gp_name,
 	}
 
 	return (err);
+#endif
 }
 
 static int
@@ -100,10 +120,12 @@ g_uzip_lzma_ctor(uint32_t blksz)
 	struct g_uzip_lzma *lzp;
 
 	lzp = malloc(sizeof(struct g_uzip_lzma), M_GEOM_UZIP, M_WAITOK);
+#ifdef _KERNEL
 	lzp->s = xz_dec_init(XZ_SINGLE, 0);
 	if (lzp->s == NULL) {
 		goto e1;
 	}
+#endif
 	lzp->blksz = blksz;
 	lzp->pub.max_blen = LZ4_compressBound(blksz);
 	lzp->pub.decompress = &g_uzip_lzma_decompress;
@@ -111,9 +133,11 @@ g_uzip_lzma_ctor(uint32_t blksz)
 	lzp->pub.rewind = &g_uzip_lzma_nop;
 	lzp->pub.pvt = lzp;
 	return (&lzp->pub);
+#ifdef _KERNEL
 e1:
         free(lzp, M_GEOM_UZIP);
         return (NULL);
+#endif
 }
 
 static int

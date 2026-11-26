@@ -26,6 +26,9 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -37,6 +40,8 @@
 #include <sys/sysctl.h>
 #include <sys/malloc.h>
 #include <vm/uma.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
 #include <geom/shsec/g_shsec.h>

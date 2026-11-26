@@ -41,7 +41,7 @@
  */
 #define	G_SHSEC_VERSION	1
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 #define	G_SHSEC_BFLAG_FIRST	0x1
 
 #define	G_SHSEC_DEBUG(lvl, ...) \

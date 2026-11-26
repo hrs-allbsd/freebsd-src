@@ -37,7 +37,7 @@
  */
 #define G_UNION_PHYSPATH_PASSTHROUGH "\255"
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 #define	G_UNION_DEBUG(lvl, ...) \
     _GEOM_DEBUG("GEOM_UNION", g_union_debug, (lvl), NULL, __VA_ARGS__)
 #define G_UNION_LOGREQLVL(lvl, bp, ...) \

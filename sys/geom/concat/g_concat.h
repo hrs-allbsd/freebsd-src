@@ -43,7 +43,7 @@
  */
 #define	G_CONCAT_VERSION	4
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined(USERMODE)
 #define	G_CONCAT_TYPE_MANUAL	0
 #define	G_CONCAT_TYPE_AUTOMATIC	1
 

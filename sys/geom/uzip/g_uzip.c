@@ -28,6 +28,12 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <arpa/inet.h>
+#include <fnmatch.h>
+#define ZSTDIO 1
+#else
 #include <sys/cdefs.h>
 #include "opt_geom.h"
 #include "opt_zstdio.h"
@@ -43,6 +49,8 @@
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/kthread.h>
+
+#endif
 
 #include <geom/geom.h>
 
@@ -141,6 +149,15 @@ static char CLOOP_MAGIC_START[] = "#!/bin/sh\n";
 static void g_uzip_read_done(struct bio *bp);
 static void g_uzip_do(struct g_uzip_softc *, struct bio *bp);
 
+#ifndef _KERNEL
+static void *
+g_uzip_pthread(void *arg)
+{
+	g_uzip_wrkthr(arg);
+	return (NULL);
+}
+#endif
+
 static void
 g_uzip_softc_free(struct g_geom *gp)
 {
@@ -152,13 +169,18 @@ g_uzip_softc_free(struct g_geom *gp)
 	mtx_lock(&sc->queue_mtx);
 	sc->wrkthr_flags |= GUZ_SHUTDOWN;
 	wakeup(sc);
+#ifndef _KERNEL
+	mtx_unlock(&sc->queue_mtx);
+	pthread_join(sc->worker, NULL);
+#else
 	while (!(sc->wrkthr_flags & GUZ_EXITING)) {
 		msleep(sc->procp, &sc->queue_mtx, PRIBIO, "guzfree",
 		    hz / 10);
 	}
 	mtx_unlock(&sc->queue_mtx);
+#endif
 
-	sc->dcp->free(sc->dcp);
+	(sc->dcp->free)(sc->dcp);
 	free(sc->toc, M_GEOM_UZIP);
 	mtx_destroy(&sc->queue_mtx);
 	mtx_destroy(&sc->last_mtx);
@@ -790,7 +812,7 @@ g_uzip_taste(struct g_class *mp, struct g_provider *pp, int flags)
 	}
 	if (sc->blksz > MAX_BLKSZ) {
 		printf("%s: block size (%u) should not be larger than %lu.\n",
-		    gp->name, sc->blksz, MAX_BLKSZ);
+		    gp->name, sc->blksz, (unsigned long)MAX_BLKSZ);
 	}
 	total_offsets = sc->nblocks + 1;
 	if (sizeof(struct cloop_header) +
@@ -897,8 +919,12 @@ g_uzip_taste(struct g_class *mp, struct g_provider *pp, int flags)
 
 	sc->uzip_do = &g_uzip_do;
 
+#ifndef _KERNEL
+	error = pthread_create(&sc->worker, NULL, g_uzip_pthread, sc);
+#else
 	error = kproc_create(g_uzip_wrkthr, sc, &sc->procp, 0, 0, "%s",
 	    gp->name);
+#endif
 	if (error != 0) {
 		goto e7;
 	}
@@ -926,7 +952,7 @@ e7:
 	mtx_destroy(&sc->queue_mtx);
 	mtx_destroy(&sc->last_mtx);
 e6:
-	sc->dcp->free(sc->dcp);
+	(sc->dcp->free)(sc->dcp);
 e5:
 	free(sc->toc, M_GEOM);
 e4:

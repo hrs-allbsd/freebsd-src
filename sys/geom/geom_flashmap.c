@@ -27,6 +27,10 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <sys/sys/slicer.h>
+#else
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -34,6 +38,7 @@
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/slicer.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_disk.h>
@@ -108,7 +113,12 @@ g_flashmap_modify(struct g_flashmap *gfp, struct g_geom *gp,
 	i = 0;
 	STAILQ_FOREACH(slice, slices, sl_link) {
 		free(__DECONST(void *, gfp->labels[i]), M_FLASHMAP);
+#ifndef _KERNEL
+		if ((gfp->labels[i] = strdup(slice->sl_name)) == NULL)
+			return (ENOMEM);
+#else
 		gfp->labels[i] = strdup(slice->sl_name, M_FLASHMAP);
+#endif
 		error = g_slice_config(gp, i++, G_SLICE_CONFIG_SET,
 		    slice->sl_start,
 		    slice->sl_end - slice->sl_start + 1,

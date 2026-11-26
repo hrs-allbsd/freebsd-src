@@ -25,6 +25,10 @@
  * SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <ctype.h>
+#else
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/buf.h>
@@ -37,6 +41,7 @@
 #include <sys/rwlock.h>
 #include <sys/sbuf.h>
 #include <sys/sysctl.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_dbg.h>
@@ -87,8 +92,10 @@ static void g_union_setmap(struct bio *bp, struct g_union_softc *sc);
 static bool g_union_getmap(struct bio *bp, struct g_union_softc *sc,
 	off_t *len2read);
 static void g_union_done(struct bio *bp);
+#ifdef _KERNEL
 static void g_union_kerneldump(struct bio *bp, struct g_union_softc *sc);
 static int g_union_dumper(void *, void *, off_t, size_t);
+#endif
 static int g_union_destroy(struct gctl_req *req, struct g_geom *gp, bool force);
 
 /*
@@ -635,6 +642,14 @@ g_union_ctl_commit(struct gctl_req *req, struct g_class *mp, bool verbose)
 		return;
 	}
 
+#ifndef _KERNEL
+	if (*reboot) {
+		gctl_msg(req, EOPNOTSUPP, "Reboot is unavailable in userland.");
+		gctl_post_messages(req);
+		return;
+	}
+#endif
+
 	/* Get a bio buffer to do our I/O */
 	bp = g_alloc_bio();
 	bp->bio_data = g_malloc(MAXBSIZE, M_WAITOK);
@@ -762,8 +777,10 @@ cleanup:
 	gctl_post_messages(req);
 	g_free(bp->bio_data);
 	g_destroy_bio(bp);
+#ifdef _KERNEL
 	if (*reboot)
 		kern_reboot(RB_AUTOBOOT);
+#endif
 }
 
 /*
@@ -841,11 +858,15 @@ g_union_start(struct bio *bp)
 	case BIO_GETATTR:
 		G_UNION_LOGREQ(cbp, "Getattr request received.");
 		atomic_add_long(&sc->sc_getattrs, 1);
+#ifndef _KERNEL
+		break;
+#else
 		if (strcmp(cbp->bio_attribute, "GEOM::kerneldump") != 0)
 			/* forward the GETATTR to the lower-level device */
 			break;
 		g_union_kerneldump(bp, sc);
 		return;
+#endif
 	case BIO_FLUSH:
 		G_UNION_LOGREQ(cbp, "Flush request received.");
 		atomic_add_long(&sc->sc_flushes, 1);
@@ -1193,6 +1214,7 @@ out:
 	return (maptype);
 }
 
+#ifdef _KERNEL
 /*
  * Fill in details for a BIO_GETATTR request.
  */
@@ -1234,6 +1256,8 @@ g_union_dumper(void *priv, void *virtual, off_t offset, size_t length)
 
 	return (0);
 }
+
+#endif
 
 /*
  * List union statistics.
