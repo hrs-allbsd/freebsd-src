@@ -44,9 +44,14 @@
 #include <strings.h>
 #include <unistd.h>
 #include <assert.h>
+#include <stdbool.h>
 #include <libgeom.h>
 
 #include "misc/subr.h"
+
+#ifdef UGEOM_CLI
+#include "ugeom.h"
+#endif
 
 
 struct std_metadata {
@@ -188,9 +193,108 @@ done:
 	return (0);
 }
 
+struct metadata_provider {
+	off_t mediasize;
+	unsigned int sectorsize;
+#ifdef UGEOM_CLI
+	const char *name;
+#else
+	int fd;
+#endif
+};
+
+static int
+metadata_provider_open(struct metadata_provider *mp, const char *name, bool rw)
+{
+#ifdef UGEOM_CLI
+	(void)rw;
+	mp->name = name;
+	return (ugeom_info(name, &mp->mediasize, &mp->sectorsize));
+#else
+	ssize_t sectorsize;
+	int error;
+
+	mp->fd = g_open(name, rw);
+	if (mp->fd < 0)
+		return (errno);
+	mp->mediasize = g_mediasize(mp->fd);
+	if (mp->mediasize < 0)
+		goto fail;
+	sectorsize = g_sectorsize(mp->fd);
+	if (sectorsize < 0)
+		goto fail;
+	mp->sectorsize = (unsigned int)sectorsize;
+	return (0);
+fail:
+	error = errno;
+	g_close(mp->fd);
+	return (error);
+#endif
+}
+
+static void
+metadata_provider_close(struct metadata_provider *mp)
+{
+#ifdef UGEOM_CLI
+	(void)mp;
+#else
+	g_close(mp->fd);
+#endif
+}
+
+static int
+metadata_provider_read(struct metadata_provider *mp, unsigned char *sector)
+{
+	off_t offset;
+
+	offset = mp->mediasize - mp->sectorsize;
+#ifdef UGEOM_CLI
+	return (ugeom_read(mp->name, offset, sector, mp->sectorsize));
+#else
+	ssize_t n;
+
+	n = pread(mp->fd, sector, mp->sectorsize, offset);
+	return (n < 0 ? errno : n == mp->sectorsize ? 0 : EIO);
+#endif
+}
+
+static int
+metadata_provider_write(struct metadata_provider *mp,
+    const unsigned char *sector)
+{
+	off_t offset;
+
+	offset = mp->mediasize - mp->sectorsize;
+#ifdef UGEOM_CLI
+	return (ugeom_write(mp->name, offset, sector, mp->sectorsize));
+#else
+	ssize_t n;
+
+	n = pwrite(mp->fd, sector, mp->sectorsize, offset);
+	if (n < 0)
+		return (errno);
+	if (n != mp->sectorsize)
+		return (EIO);
+	(void)g_flush(mp->fd);
+	return (0);
+#endif
+}
+
 off_t
 g_get_mediasize(const char *name)
 {
+#ifdef UGEOM_CLI
+	off_t mediasize;
+	unsigned int sectorsize;
+	int error;
+
+	error = ugeom_info(name, &mediasize, &sectorsize);
+	if (error != 0) {
+		errno = error;
+		return (0);
+	}
+	return (mediasize);
+#else
 	off_t mediasize;
 	int fd;
 
@@ -202,11 +306,24 @@ g_get_mediasize(const char *name)
 		mediasize = 0;
 	(void)g_close(fd);
 	return (mediasize);
+#endif
 }
 
 unsigned int
 g_get_sectorsize(const char *name)
 {
+#ifdef UGEOM_CLI
+	off_t mediasize;
+	unsigned int sectorsize;
+	int error;
+
+	error = ugeom_info(name, &mediasize, &sectorsize);
+	if (error != 0) {
+		errno = error;
+		return (0);
+	}
+	return (sectorsize);
+#else
 	ssize_t sectorsize;
 	int fd;
 
@@ -218,11 +335,16 @@ g_get_sectorsize(const char *name)
 		sectorsize = 0;
 	(void)g_close(fd);
 	return ((unsigned int)sectorsize);
+#endif
 }
 
 int
 g_provider_is_host_managed(const char *name)
 {
+#ifdef UGEOM_CLI
+	(void)name;
+	return (0);
+#else
 	struct disk_zone_args zone_args;
 	int error, fd;
 
@@ -236,165 +358,75 @@ g_provider_is_host_managed(const char *name)
 	return (error == 0 &&
 	    zone_args.zone_params.disk_params.zone_mode ==
 	    DISK_ZONE_MODE_HOST_MANAGED);
+#endif
+}
+
+static int
+metadata_magic(const unsigned char *sector, const char *magic)
+{
+	struct std_metadata md;
+
+	std_metadata_decode(sector, &md);
+	return (strncmp(md.md_magic, magic, sizeof(md.md_magic)) == 0 ?
+	    0 : EINVAL);
+}
+
+static int
+metadata_io(const char *name, unsigned char *output, const unsigned char *input,
+    size_t size, const char *magic, bool write)
+{
+	struct metadata_provider mp;
+	unsigned char *sector;
+	int error;
+
+	error = metadata_provider_open(&mp, name, write);
+	if (error != 0)
+		return (error);
+	if (mp.mediasize < mp.sectorsize ||
+	    mp.sectorsize < MAX(size, sizeof(struct std_metadata))) {
+		error = EINVAL;
+		goto out;
+	}
+	sector = calloc(1, mp.sectorsize);
+	if (sector == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	if (!write || magic != NULL)
+		error = metadata_provider_read(&mp, sector);
+	if (error == 0 && magic != NULL)
+		error = metadata_magic(sector, magic);
+	if (error == 0 && write) {
+		memset(sector, 0, mp.sectorsize);
+		if (input != NULL)
+			memcpy(sector, input, size);
+		error = metadata_provider_write(&mp, sector);
+	}
+	if (error == 0 && !write)
+		memcpy(output, sector, size);
+	free(sector);
+out:
+	metadata_provider_close(&mp);
+	return (error);
 }
 
 int
 g_metadata_read(const char *name, unsigned char *md, size_t size,
     const char *magic)
 {
-	struct std_metadata stdmd;
-	unsigned char *sector;
-	ssize_t sectorsize;
-	off_t mediasize;
-	int error, fd;
-
-	sector = NULL;
-	error = 0;
-
-	fd = g_open(name, 0);
-	if (fd == -1)
-		return (errno);
-	mediasize = g_mediasize(fd);
-	if (mediasize == -1) {
-		error = errno;
-		goto out;
-	}
-	sectorsize = g_sectorsize(fd);
-	if (sectorsize == -1) {
-		error = errno;
-		goto out;
-	}
-	assert(sectorsize >= (ssize_t)size);
-	sector = malloc(sectorsize);
-	if (sector == NULL) {
-		error = ENOMEM;
-		goto out;
-	}
-	if (pread(fd, sector, sectorsize, mediasize - sectorsize) !=
-	    sectorsize) {
-		error = errno;
-		goto out;
-	}
-	if (magic != NULL) {
-		std_metadata_decode(sector, &stdmd);
-		if (strcmp(stdmd.md_magic, magic) != 0) {
-			error = EINVAL;
-			goto out;
-		}
-	}
-	bcopy(sector, md, size);
-out:
-	if (sector != NULL)
-		free(sector);
-	g_close(fd);
-	return (error);
+	return (metadata_io(name, md, NULL, size, magic, false));
 }
 
-/* 
- * Actually write the GEOM label to the provider
- *
- * @param name	GEOM provider's name (ie "ada0")
- * @param md	Pointer to the label data to write
- * @param size	Size of the data pointed to by md
- */
 int
 g_metadata_store(const char *name, const unsigned char *md, size_t size)
 {
-	unsigned char *sector;
-	ssize_t sectorsize;
-	off_t mediasize;
-	int error, fd;
-
-	sector = NULL;
-	error = 0;
-
-	fd = g_open(name, 1);
-	if (fd == -1)
-		return (errno);
-	mediasize = g_mediasize(fd);
-	if (mediasize == -1) {
-		error = errno;
-		goto out;
-	}
-	sectorsize = g_sectorsize(fd);
-	if (sectorsize == -1) {
-		error = errno;
-		goto out;
-	}
-	assert(sectorsize >= (ssize_t)size);
-	sector = malloc(sectorsize);
-	if (sector == NULL) {
-		error = ENOMEM;
-		goto out;
-	}
-	bcopy(md, sector, size);
-	bzero(sector + size, sectorsize - size);
-	if (pwrite(fd, sector, sectorsize, mediasize - sectorsize) !=
-	    sectorsize) {
-		error = errno;
-		goto out;
-	}
-	(void)g_flush(fd);
-out:
-	if (sector != NULL)
-		free(sector);
-	(void)g_close(fd);
-	return (error);
+	return (metadata_io(name, NULL, md, size, NULL, true));
 }
 
 int
 g_metadata_clear(const char *name, const char *magic)
 {
-	struct std_metadata md;
-	unsigned char *sector;
-	ssize_t sectorsize;
-	off_t mediasize;
-	int error, fd;
-
-	sector = NULL;
-	error = 0;
-
-	fd = g_open(name, 1);
-	if (fd == -1)
-		return (errno);
-	mediasize = g_mediasize(fd);
-	if (mediasize == 0) {
-		error = errno;
-		goto out;
-	}
-	sectorsize = g_sectorsize(fd);
-	if (sectorsize <= 0) {
-		error = errno;
-		goto out;
-	}
-	sector = malloc(sectorsize);
-	if (sector == NULL) {
-		error = ENOMEM;
-		goto out;
-	}
-	if (magic != NULL) {
-		if (pread(fd, sector, sectorsize, mediasize - sectorsize) !=
-		    sectorsize) {
-			error = errno;
-			goto out;
-		}
-		std_metadata_decode(sector, &md);
-		if (strcmp(md.md_magic, magic) != 0) {
-			error = EINVAL;
-			goto out;
-		}
-	}
-	bzero(sector, sectorsize);
-	if (pwrite(fd, sector, sectorsize, mediasize - sectorsize) !=
-	    sectorsize) {
-		error = errno;
-		goto out;
-	}
-	(void)g_flush(fd);
-out:
-	free(sector);
-	g_close(fd);
-	return (error);
+	return (metadata_io(name, NULL, NULL, 0, magic, true));
 }
 
 /*
