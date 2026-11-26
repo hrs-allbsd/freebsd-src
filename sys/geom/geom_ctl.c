@@ -424,7 +424,7 @@ gctl_get_paraml_opt(struct gctl_req *req, const char *param, int len)
 	void *p;
 
 	p = gctl_get_param(req, param, &i);
-	if (i != len) {
+	if (p != NULL && i != len) {
 		p = NULL;
 		gctl_error(req, "Wrong length %s argument", param);
 	}
