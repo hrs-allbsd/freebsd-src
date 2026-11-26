@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
+
+LIB=		ukern
+SHLIB_MAJOR=	1
+SHLIBDIR?=	/lib
+MK_PROFILE=	no
+WARNS?=		2
+
+SRCS=		ukern_compat.c ukern_taskqueue.c
+CFLAGS+=	-I${SRCTOP} -idirafter ${SRCTOP}/sys
+LIBADD=		pthread sbuf
+
+HAS_TESTS=	yes
+SUBDIR.${MK_TESTS}+= tests
+
+.include <bsd.lib.mk>

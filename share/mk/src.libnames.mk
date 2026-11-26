@@ -231,6 +231,7 @@ _LIBRARIES=	\
 		tinfow \
 		ufs \
 		ugidfw \
+		ukern \
 		ulog \
 		umem \
 		usb \
@@ -446,6 +447,7 @@ _DP_pthread=	${_DP_thr}
 .endif
 _DP_tacplus=	md pam
 _DP_ucl=	m
+_DP_ukern=	pthread sbuf
 _DP_ulog=	md
 _DP_unbound=	ssl crypto pthread
 _DP_usb=	pthread
