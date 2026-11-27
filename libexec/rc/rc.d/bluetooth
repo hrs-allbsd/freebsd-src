@@ -179,6 +179,10 @@ bluetooth_setup_stack()
 	fi
 
 	case "${bluetooth_device_encryption_mode}" in
+	[Dd][Ee][Ff][Aa][Uu][Ll][Tt])
+		# Retain the controller default without a legacy HCI command.
+		;;
+
 	[Nn][Oo][Nn][Ee]|0)
 		${hccontrol} -n ${dev}hci write_encryption_mode 0 \
 			> /dev/null 2>&1 || return 1
@@ -254,6 +258,13 @@ bluetooth_start()
 		fi
 		;;
 
+	bth4[0-9]*)
+		case "${dev#bth4}" in
+		*[!0-9]*) err 1 "Invalid H4 transport name: ${dev}" ;;
+		esac
+		hook="h4"
+	;;
+
 	# Unknown
 	*)
 		err 1 "Unsupported device: ${dev}"
@@ -266,6 +277,9 @@ bluetooth_start()
 	bluetooth_device_connectable="1"
 	bluetooth_device_discoverable="0"
 	bluetooth_device_encryption_mode="0"
+	if [ "$hook" = h4 ]; then
+		bluetooth_device_encryption_mode="default"
+	fi
 	bluetooth_device_hci_debug_level="3"
 	bluetooth_device_l2cap_debug_level="3"
 	bluetooth_device_local_name="`/usr/bin/uname -n` (${dev})"
@@ -307,6 +321,12 @@ bluetooth_stop()
 	# USB Bluetooth adapters
 	ubt*)
 		;;
+
+	bth4[0-9]*)
+		case "${dev#bth4}" in
+		*[!0-9]*) err 1 "Invalid H4 transport name: ${dev}" ;;
+		esac
+	;;
 
 	# Unknown
 	*)

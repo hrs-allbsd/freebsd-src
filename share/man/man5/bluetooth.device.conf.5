@@ -124,9 +124,15 @@ Possible values are
 encryption disabled,
 .Dq Li P2P
 encryption for only point-to-point packets,
-or
 .Dq Li ALL
-encryption for both point-to-point and broadcast packets.
+encryption for both point-to-point and broadcast packets, or
+.Dq Li DEFAULT
+to retain the controller default without sending the legacy HCI command.
+The
+.Xr bth4 8
+transport uses
+.Dq Li DEFAULT
+when no mode is configured.
 .It Va hci_debug_level
 .Pq Vt int
 HCI node debug level.

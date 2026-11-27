@@ -1,0 +1,49 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
+.Dd November 23, 2026
+.Dt BTH4 8
+.Os
+.Sh NAME
+.Nm bth4
+.Nd connect a UART H4 controller to Netgraph
+.Sh SYNOPSIS
+.Nm
+.Ar node tty baud
+.Sh DESCRIPTION
+The
+.Nm
+utility connects an initialized Bluetooth controller to Netgraph using H4
+over a dedicated UART with RTS/CTS flow control.
+The
+.Ar node
+argument must be
+.Li bth4
+followed by a decimal unit number.
+The
+.Ar tty
+argument specifies a callout device.
+The UART must be reserved for Bluetooth and unused by the console,
+.Xr getty 8 ,
+or other processes.
+.Pp
+Initialize the controller and load any required firmware before starting
+.Nm .
+The utility runs in the foreground and creates the transport node after
+a successful HCI Reset.
+Once it prints its readiness message, use
+.Cm service bluetooth start Ar node
+to attach the standard HCI and L2CAP nodes and Bluetooth sockets.
+Use
+.Cm service bluetooth stop Ar node
+to remove the stack, then terminate
+.Nm
+before resetting or powering off the controller.
+.Nm
+also attempts to remove any attached HCI and L2CAP nodes on termination.
+.Sh SEE ALSO
+.Xr ng_btsocket 4 ,
+.Xr ng_hci 4 ,
+.Xr ng_l2cap 4 ,
+.Xr bluetooth.device.conf 5 ,
+.Xr hccontrol 8 ,
+.Xr service 8
