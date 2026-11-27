@@ -30,6 +30,8 @@ SRCS=	autoload.c \
 	efi_main.c \
 	framebuffer.c \
 	main.c \
+	ibft.c \
+	ibft_decode.c \
 	memdisk.c \
 	self_reloc.c \
 	vers.c \

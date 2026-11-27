@@ -53,6 +53,7 @@
 
 #ifdef EFI
 #include "loader_efi.h"
+#include "ibft.h"
 #include "gfx_fb.h"
 #endif
 
@@ -403,6 +404,11 @@ bi_load(char *args, vm_offset_t *modulep, vm_offset_t *kernendp, bool exit_bs)
 
 	/* Try reading the /etc/fstab file to select the root device */
 	getrootmount(devformat(rootdev));
+
+#ifdef EFI
+	if (efi_ibft_prepare() != 0)
+		return (EINVAL);
+#endif
 
 	addr = 0;
 	for (xp = file_findfile(NULL, NULL); xp != NULL; xp = xp->f_next) {

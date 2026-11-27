@@ -77,6 +77,7 @@
 #include "actbl.h"
 
 #include <acpi_detect.h>
+#include "ibft.h"
 
 #include "loader_efi.h"
 
@@ -857,8 +858,8 @@ acpi_checksum(void *p, size_t length)
 	return (sum);
 }
 
-static void *
-acpi_find_table(uint8_t *sig)
+void *
+efi_acpi_find_table(uint8_t *sig)
 {
 	int entries, i, addr_size;
 	ACPI_TABLE_HEADER *sdp;
@@ -871,13 +872,16 @@ acpi_find_table(uint8_t *sig)
 
 	rsdt = (ACPI_TABLE_RSDT *)(uintptr_t)rsdp->RsdtPhysicalAddress;
 	xsdt = (ACPI_TABLE_XSDT *)(uintptr_t)rsdp->XsdtPhysicalAddress;
-	if (rsdp->Revision < 2) {
+	if (rsdp->Revision < 2 || rsdp->XsdtPhysicalAddress == 0) {
 		sdp = (ACPI_TABLE_HEADER *)rsdt;
 		addr_size = sizeof(uint32_t);
 	} else {
 		sdp = (ACPI_TABLE_HEADER *)xsdt;
 		addr_size = sizeof(uint64_t);
 	}
+	if (sdp == NULL || sdp->Length < sizeof(*sdp) ||
+	    sdp->Length > 1024 * 1024 || acpi_checksum(sdp, sdp->Length))
+		return (NULL);
 	entries = (sdp->Length - sizeof(ACPI_TABLE_HEADER)) / addr_size;
 	for (i = 0; i < entries; i++) {
 		if (addr_size == 4)
@@ -887,7 +891,8 @@ acpi_find_table(uint8_t *sig)
 		if (addr == 0)
 			continue;
 		sdp = (ACPI_TABLE_HEADER *)acpi_map_sdt(addr);
-		if (acpi_checksum(sdp, sdp->Length)) {
+		if (sdp->Length < sizeof(*sdp) || sdp->Length > 1024 * 1024 ||
+		    acpi_checksum(sdp, sdp->Length)) {
 			printf("RSDT entry %d (sig %.4s) is corrupt", i,
 			    sdp->Signature);
 			continue;
@@ -971,7 +976,7 @@ check_acpi_spcr(void)
 	 * The SPCR is enabled when SerialPort is non-zero.  Address being zero
 	 * should suffice to see if it's disabled.
 	 */
-	spcr = acpi_find_table(ACPI_SIG_SPCR);
+	spcr = efi_acpi_find_table(ACPI_SIG_SPCR);
 	if (spcr == NULL || spcr->SerialPort.Address == 0)
 		return (0);
 	dt = acpi_uart_type(spcr->InterfaceType);
@@ -1287,10 +1292,17 @@ set_boot_policy(void)
 static bool
 is_efi_netboot(void)
 {
-	EFI_DEVICE_PATH *devpath;
+	EFI_DEVICE_PATH *devpath, *node;
 	uint8_t mac[6];
 
 	devpath = efi_lookup_devpath(boot_img->DeviceHandle);
+	/* SAN disks also contain a MAC node, but must keep the firmware stack. */
+	for (node = devpath; node != NULL && !IsDevicePathEnd(node);
+	    node = NextDevicePathNode(node)) {
+		if (DevicePathType(node) == MESSAGING_DEVICE_PATH &&
+		    DevicePathSubType(node) == MSG_ISCSI_DP)
+			return (false);
+	}
 	return (efi_devpath_get_mac(devpath, mac));
 }
 
@@ -1318,6 +1330,7 @@ main(int argc, CHAR16 *argv[])
 
 	/* Report the RSDP early. */
 	acpi_detect();
+	efi_ibft_detect();
 
 #ifdef LOADER_VERIEXEC
 	/* tell boot_setenv to be careful */
