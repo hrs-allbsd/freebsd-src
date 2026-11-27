@@ -21,8 +21,8 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: ugeom class path [-w] [-S sectorsize] command [args]\n"
-	    "       ugeom geom path [-w] [-S sectorsize] {-t|-p provider}\n"
+	    "usage: ugeom class path [-S sectorsize] command [args]\n"
+	    "       ugeom geom path [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
 	    "                    [-w [-i input] | -o output] [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
@@ -107,7 +107,7 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+i:n:o:O:S:w" : geom ? "+S:whp:t" : "+S:w");
+		    stream ? "+i:n:o:O:S:w" : geom ? "+S:hp:t" : "+S:");
 		if (ch == -1) {
 			argind = optind;
 			break;
@@ -181,6 +181,8 @@ main(int argc, char **argv)
 	if (geom && argv[0][0] != '-')
 		usage();
 
+	if (!stream && !geom)
+		writable = ugeom_class_writable(command, argv[0]);
 	open_session(path, writable, size);
 	if (stream)
 		return (ugeom_cli_stream(argc, argv, writable, inspect,

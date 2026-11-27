@@ -90,7 +90,7 @@ static void gpart_backup(struct gctl_req *, unsigned int);
 static void gpart_restore(struct gctl_req *, unsigned int);
 
 struct g_command PUBSYM(class_commands)[] = {
-	{ "add", 0, gpart_issue, {
+	{ "add", G_FLAG_WRITE, gpart_issue, {
 		{ 'a', "alignment", GPART_AUTOFILL, G_TYPE_STRING },
 		{ 'b', "start", GPART_AUTOFILL, G_TYPE_STRING },
 		{ 's', "size", GPART_AUTOFILL, G_TYPE_STRING },
@@ -105,7 +105,7 @@ struct g_command PUBSYM(class_commands)[] = {
 	{ "backup", 0, gpart_backup, G_NULL_OPTS,
 	    "geom"
 	},
-	{ "bootcode", 0, gpart_bootcode, {
+	{ "bootcode", G_FLAG_WRITE, gpart_bootcode, {
 		{ 'b', GPART_PARAM_BOOTCODE, G_VAL_OPTIONAL, G_TYPE_STRING },
 		{ 'p', GPART_PARAM_PARTCODE, G_VAL_OPTIONAL, G_TYPE_STRING },
 		{ 'i', GPART_PARAM_INDEX, G_VAL_OPTIONAL, G_TYPE_NUMBER },
@@ -114,29 +114,29 @@ struct g_command PUBSYM(class_commands)[] = {
 		G_OPT_SENTINEL },
 	    "[-N] [-b bootcode] [-p partcode -i index] [-f flags] geom"
 	},
-	{ "commit", 0, gpart_issue, G_NULL_OPTS,
+	{ "commit", G_FLAG_WRITE, gpart_issue, G_NULL_OPTS,
 	    "geom"
 	},
-	{ "create", 0, gpart_issue, {
+	{ "create", G_FLAG_WRITE, gpart_issue, {
 		{ 's', "scheme", NULL, G_TYPE_STRING },
 		{ 'n', "entries", G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "-s scheme [-n entries] [-f flags] provider"
 	},
-	{ "delete", 0, gpart_issue, {
+	{ "delete", G_FLAG_WRITE, gpart_issue, {
 		{ 'i', GPART_PARAM_INDEX, NULL, G_TYPE_NUMBER },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "-i index [-f flags] geom"
 	},
-	{ "destroy", 0, gpart_issue, {
+	{ "destroy", G_FLAG_WRITE, gpart_issue, {
 		{ 'F', "force", NULL, G_TYPE_BOOL },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "[-F] [-f flags] geom"
 	},
-	{ "modify", 0, gpart_issue, {
+	{ "modify", G_FLAG_WRITE, gpart_issue, {
 		{ 'i', GPART_PARAM_INDEX, NULL, G_TYPE_NUMBER },
 		{ 'l', "label", G_VAL_OPTIONAL, G_TYPE_STRING },
 		{ 't', "type", G_VAL_OPTIONAL, G_TYPE_STRING },
@@ -144,7 +144,7 @@ struct g_command PUBSYM(class_commands)[] = {
 		G_OPT_SENTINEL },
 	    "-i index [-l label] [-t type] [-f flags] geom"
 	},
-	{ "set", 0, gpart_issue, {
+	{ "set", G_FLAG_WRITE, gpart_issue, {
 		{ 'a', "attrib", NULL, G_TYPE_STRING },
 		{ 'i', GPART_PARAM_INDEX, G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
@@ -158,17 +158,17 @@ struct g_command PUBSYM(class_commands)[] = {
 		G_OPT_SENTINEL },
 	    "[-l | -r] [-p] [geom ...]"
 	},
-	{ "undo", 0, gpart_issue, G_NULL_OPTS,
+	{ "undo", G_FLAG_WRITE, gpart_issue, G_NULL_OPTS,
 	    "geom"
 	},
-	{ "unset", 0, gpart_issue, {
+	{ "unset", G_FLAG_WRITE, gpart_issue, {
 		{ 'a', "attrib", NULL, G_TYPE_STRING },
 		{ 'i', GPART_PARAM_INDEX, G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "-a attrib [-i index] [-f flags] geom"
 	},
-	{ "resize", 0, gpart_issue, {
+	{ "resize", G_FLAG_WRITE, gpart_issue, {
 		{ 'a', "alignment", GPART_AUTOFILL, G_TYPE_STRING },
 		{ 's', "size", GPART_AUTOFILL, G_TYPE_STRING },
 		{ 'i', GPART_PARAM_INDEX, NULL, G_TYPE_NUMBER },
@@ -176,14 +176,14 @@ struct g_command PUBSYM(class_commands)[] = {
 		G_OPT_SENTINEL },
 	    "-i index [-a alignment] [-s size] [-f flags] geom"
 	},
-	{ "restore", 0, gpart_restore, {
+	{ "restore", G_FLAG_WRITE, gpart_restore, {
 		{ 'F', "force", NULL, G_TYPE_BOOL },
 		{ 'l', "restore_labels", NULL, G_TYPE_BOOL },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "[-lF] [-f flags] provider [...]"
 	},
-	{ "recover", 0, gpart_issue, {
+	{ "recover", G_FLAG_WRITE, gpart_issue, {
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "[-f flags] geom"

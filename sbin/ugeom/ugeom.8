@@ -9,12 +9,10 @@
 .Sh SYNOPSIS
 .Nm
 .Ar class Ar path
-.Op Fl w
 .Op Fl S Ar sectorsize
 .Ar command Op Ar arguments
 .Nm
 .Cm geom Ar path
-.Op Fl w
 .Op Fl S Ar sectorsize
 .Fl t | p Ar provider
 .Nm
@@ -62,10 +60,16 @@ Other loaded classes accept the standard
 .Xr geom 8
 class commands.
 .Pp
-The default open mode is read-only.
-Use
-.Fl w
-to allow writes with the caller's file or device access.
+Class commands open the backing provider for writing when the
+requested operation requires it, subject to the caller's file or
+device permissions.
+Commands such as
+.Cm show ,
+.Cm backup ,
+.Cm list ,
+and
+.Cm status
+open it read-only.
 For a regular file, the default sector size is 512 bytes.
 The
 .Fl S
@@ -181,7 +185,7 @@ An empty directory loads only the built-in classes.
 Create and display the GPT on a new 32 MB image.
 .Bd -literal -offset indent
 truncate -s 32m disk.img
-ugeom part disk.img -w create -s gpt disk0
+ugeom part disk.img create -s gpt disk0
 ugeom part disk.img show disk0
 ugeom geom disk.img -t
 .Ed

@@ -413,35 +413,27 @@ parse_arguments(struct g_command *cmd, struct gctl_req *req, int *argc,
  * Find given command in commands available for given class.
  */
 static struct g_command *
+find_command_in(struct g_command *cmd, const char *name)
+{
+	for (; cmd != NULL && cmd->gc_name != NULL; cmd++) {
+		if (strcmp(cmd->gc_name, name) == 0)
+			return (cmd);
+	}
+	return (NULL);
+}
+
+static struct g_command *
 find_command(const char *cmdstr, int flags)
 {
 	struct g_command *cmd;
-	unsigned i;
 
-	/*
-	 * First try to find command defined by loaded library.
-	 */
-	if ((flags & GEOM_CLASS_CMDS) != 0 && class_commands != NULL) {
-		for (i = 0; ; i++) {
-			cmd = &class_commands[i];
-			if (cmd->gc_name == NULL)
-				break;
-			if (strcmp(cmd->gc_name, cmdstr) == 0)
-				return (cmd);
-		}
+	if ((flags & GEOM_CLASS_CMDS) != 0) {
+		cmd = find_command_in(class_commands, cmdstr);
+		if (cmd != NULL)
+			return (cmd);
 	}
-	/*
-	 * Now try to find in standard commands.
-	 */
-	if ((flags & GEOM_STD_CMDS) != 0) {
-		for (i = 0; ; i++) {
-			cmd = &std_commands[i];
-			if (cmd->gc_name == NULL)
-				break;
-			if (strcmp(cmd->gc_name, cmdstr) == 0)
-				return (cmd);
-		}
-	}
+	if ((flags & GEOM_STD_CMDS) != 0)
+		return (find_command_in(std_commands, cmdstr));
 	return (NULL);
 }
 
@@ -825,6 +817,18 @@ show_tree(void)
 
 #ifdef UGEOM_CLI
 #include "ugeom_cli.h"
+
+bool
+ugeom_class_writable(const char *class, const char *verb)
+{
+	const struct g_command *cmd;
+
+	if (strcasecmp(class, "part") != 0)
+		return (false);
+	cmd = find_command_in(gpart_class_commands, verb);
+	return (cmd != NULL && (cmd->gc_flags & G_FLAG_WRITE) != 0);
+}
+
 #define main ugeom_geom_main
 #endif
 

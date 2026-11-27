@@ -48,10 +48,13 @@
  * When the G_FLAG_LOADKLD is specified for a command, the GEOM kernel
  * module will be loaded when that command is run if it has not yet been
  * loaded. This flag is typically specified for the `create' command.
+ *
+ * G_FLAG_WRITE requests a writable backing provider in ugeom.
  */
 #define	G_FLAG_NONE	0x0000
 #define	G_FLAG_VERBOSE	0x0001
 #define	G_FLAG_LOADKLD	0x0002
+#define	G_FLAG_WRITE	0x0004
 
 #define	G_TYPE_NONE	0x00
 #define	G_TYPE_BOOL	0x01
