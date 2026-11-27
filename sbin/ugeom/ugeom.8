@@ -20,7 +20,7 @@
 .Nm
 .Cm stream Ar path
 .Op Fl S Ar sectorsize
-.Op Fl w | Fl o Ar output
+.Oo Fl w Oo Fl i Ar input Oc | Fl o Ar output Oc
 .Op Fl O Ar offset
 .Op Fl n Ar bytes
 .Ar provider
@@ -85,6 +85,11 @@ or redirect standard output.
 With
 .Fl w ,
 the command copies standard input to the final provider.
+Use
+.Fl i Ar input
+with
+.Fl w
+to read from a named file.
 The
 .Fl o
 option applies only to reads.
@@ -96,7 +101,8 @@ Classes are processed from left to right.
 Place each class's options immediately after its name, before the next
 class.
 Stream options such as
-.Fl w
+.Fl w ,
+.Fl i ,
 and
 .Fl o
 go before the initial provider.
@@ -136,6 +142,7 @@ See
 .Cm inspect
 cannot be combined with
 .Fl w ,
+.Fl i ,
 .Fl o ,
 .Fl O ,
 or
@@ -149,7 +156,7 @@ and
 options take byte counts that must be multiples of the final provider's
 sector size.
 By default reads continue to the end of the provider, and writes consume
-standard input to end of file.
+the selected input to end of file.
 With
 .Fl n ,
 the command transfers exactly the specified number of bytes.
@@ -178,11 +185,24 @@ ugeom part disk.img -w create -s gpt disk0
 ugeom part disk.img show disk0
 ugeom geom disk.img -t
 .Ed
-Read the data from a UZIP image in a GPT partition through a temporary
-NOP provider.
+Read a UZIP image in a GPT partition through a temporary NOP provider.
+Then write one 512-byte sector to the start of a partition in a
+separate image.
+Use shell redirection for both transfers.
+.Bd -literal -offset indent
+ugeom stream disk.img disk0p1 uzip nop > decompressed.img
+ugeom stream target.img -w -n 512 disk0p1 < sector.bin
+.Ed
+.Pp
+The same transfers can use explicit output and input filenames.
 .Bd -literal -offset indent
 ugeom stream disk.img -o decompressed.img disk0p1 uzip nop
-ugeom stream disk.img disk0 part -p disk0p1 uzip \
+ugeom stream target.img -w -i sector.bin -n 512 disk0p1
+.Ed
+.Pp
+Read through a temporary NOP provider that delays each read.
+.Bd -literal -offset indent
+ugeom stream disk.img disk0 part -p disk0p1 uzip \e
     nop -d 50 -q 100 -x 100 > delayed.img
 .Ed
 .Pp
@@ -190,11 +210,6 @@ Display the name and sizes of the temporary NOP provider.
 .Bd -literal -offset indent
 ugeom stream disk.img disk0p1 uzip nop inspect
 ugeom stream disk.img disk0p1 uzip nop inspect --libxo json,pretty
-.Ed
-.Pp
-Write one 512-byte sector to the start of a partition.
-.Bd -literal -offset indent
-ugeom stream disk.img -w -n 512 disk0p1 < sector.bin
 .Ed
 .Sh SEE ALSO
 .Xr libxo 3 ,

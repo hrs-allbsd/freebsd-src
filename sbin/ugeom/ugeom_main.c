@@ -24,7 +24,7 @@ usage(void)
 	    "usage: ugeom class path [-w] [-S sectorsize] command [args]\n"
 	    "       ugeom geom path [-w] [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
-	    "                    [-w | -o output] [-O offset] [-n bytes]\n"
+	    "                    [-w [-i input] | -o output] [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
 	    "                    [inspect [--libxo options]]\n");
 	exit(1);
@@ -79,7 +79,7 @@ open_session(const char *path, bool writable, unsigned int size)
 int
 main(int argc, char **argv)
 {
-	const char *output_path, *path;
+	const char *input_path, *output_path, *path;
 	char geom_name[] = "geom";
 	char *command, *end;
 	off_t length, offset;
@@ -91,7 +91,7 @@ main(int argc, char **argv)
 	if (argc < 0)
 		return (EXIT_FAILURE);
 
-	output_path = NULL;
+	input_path = output_path = NULL;
 	length = -1;
 	offset = -1;
 	size = 0;
@@ -107,7 +107,7 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+n:o:O:S:w" : geom ? "+S:whp:t" : "+S:w");
+		    stream ? "+i:n:o:O:S:w" : geom ? "+S:whp:t" : "+S:w");
 		if (ch == -1) {
 			argind = optind;
 			break;
@@ -116,6 +116,9 @@ main(int argc, char **argv)
 		if (ch == 'h' || ch == 'p' || ch == 't')
 			break;
 		switch (ch) {
+		case 'i':
+			input_path = optarg;
+			break;
 		case 'n':
 			length = parse_bytes(optarg);
 			break;
@@ -141,14 +144,20 @@ main(int argc, char **argv)
 	}
 	argc -= argind;
 	argv += argind;
-	if (argc == 0 || (output_path != NULL && writable))
+	if (argc == 0)
 		usage();
 	inspect = stream && ugeom_stream_inspect(argc, argv);
 	if (inspect) {
-		if (writable || output_path != NULL || offset >= 0 || length >= 0)
-			errx(1, "inspect cannot be combined with -w, -o, -O, or -n");
+		if (writable || input_path != NULL || output_path != NULL ||
+		    offset >= 0 || length >= 0)
+			errx(1, "inspect cannot be combined with "
+			    "-w, -i, -o, -O, or -n");
 		argv[--argc] = NULL;
 	}
+	if (input_path != NULL && !writable)
+		errx(1, "-i requires -w");
+	if (output_path != NULL && writable)
+		errx(1, "-o cannot be combined with -w");
 	if (offset < 0)
 		offset = 0;
 	output = -1;
@@ -175,7 +184,7 @@ main(int argc, char **argv)
 	open_session(path, writable, size);
 	if (stream)
 		return (ugeom_cli_stream(argc, argv, writable, inspect,
-		    offset, length, output, output_path));
+		    offset, length, output, writable ? input_path : output_path));
 
 	/*
 	 * Reuse the slots consumed by the class name and session options

@@ -207,22 +207,36 @@ stack_nop(const char *parent, int argc, char **argv)
 }
 
 static size_t
-read_input(void *buf, size_t count)
+read_input(int fd, const char *source, void *buf, size_t count)
 {
 	ssize_t len;
 	size_t used;
 
 	for (used = 0; used < count; used += len) {
 		do {
-			len = read(STDIN_FILENO, (char *)buf + used,
-			    count - used);
+			len = read(fd, (char *)buf + used, count - used);
 		} while (len < 0 && errno == EINTR);
 		if (len < 0)
-			err(1, "read standard input");
+			err(1, "read %s", source);
 		if (len == 0)
 			break;
 	}
 	return (used);
+}
+
+static int
+open_input(const char *path)
+{
+	struct stat st;
+	int fd;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0 || fstat(fd, &st) < 0)
+		err(1, "%s", path);
+	/* The writable backing image is already locked exclusively. */
+	if (S_ISREG(st.st_mode) && flock(fd, LOCK_SH | LOCK_NB) < 0)
+		err(1, "%s", path);
+	return (fd);
 }
 
 static int
@@ -263,7 +277,7 @@ write_output(int fd, const char *target, const void *buf, size_t count)
 
 int
 ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
-    off_t offset, off_t length, int output, const char *output_path)
+    off_t offset, off_t length, int fd, const char *path)
 {
 	char *current, *next;
 	const char *step, *target;
@@ -299,7 +313,7 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 	if (inspect) {
 		FILE *fp;
 
-		fp = fdopen(output, "w");
+		fp = fdopen(fd, "w");
 		if (fp == NULL)
 			err(1, "standard output");
 		xo_set_file(fp);
@@ -329,17 +343,22 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 	buffer = malloc(chunk);
 	if (buffer == NULL)
 		err(1, "malloc");
-	target = output_path != NULL ? output_path : "standard output";
-	if (output_path != NULL)
-		output = open_output(output_path);
+	if (writing) {
+		target = path != NULL ? path : "standard input";
+		fd = path != NULL ? open_input(path) : STDIN_FILENO;
+	} else {
+		target = path != NULL ? path : "standard output";
+		if (path != NULL)
+			fd = open_output(path);
+	}
 	while (remaining > 0) {
 		count = MIN((off_t)chunk, remaining);
 		if (writing) {
-			used = read_input(buffer, count);
+			used = read_input(fd, target, buffer, count);
 			if (used < count && (length >= 0 ||
 			    used % sectorsize != 0))
-				errx(1, "short or unaligned standard input at "
-				    "provider offset %jd", (intmax_t)offset);
+				errx(1, "short or unaligned %s at provider "
+				    "offset %jd", target, (intmax_t)offset);
 			if (used == 0)
 				break;
 			error = ugeom_write(current, offset, buffer, used);
@@ -347,7 +366,7 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		} else {
 			error = ugeom_read(current, offset, buffer, count);
 			if (error == 0)
-				write_output(output, target, buffer, count);
+				write_output(fd, target, buffer, count);
 		}
 		if (error != 0)
 			errc(1, error, "%s at offset %jd", current,
@@ -356,9 +375,9 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		offset += count;
 	}
 	if (writing && length < 0 && remaining == 0 &&
-	    read_input(buffer, 1) != 0)
-		errx(1, "standard input exceeds the size of %s", current);
-	if (output >= 0 && close(output) < 0)
+	    read_input(fd, target, buffer, 1) != 0)
+		errx(1, "%s exceeds the size of %s", target, current);
+	if ((!writing || path != NULL) && close(fd) < 0)
 		err(1, "close %s", target);
 	free(buffer);
 	free(current);
