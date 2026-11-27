@@ -54,6 +54,10 @@ routing_start()
 
 routing_stop()
 {
+	if [ "$(kenv -q iscsi.boot.stage 2>/dev/null)" = ready ]; then
+		warn "Preserving routes used by the iSCSI root filesystem"
+		return 0
+	fi
 	local _af _if _a
 	_af=$1
 	_if=$2

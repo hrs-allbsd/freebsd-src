@@ -31,6 +31,14 @@ IFCONFIG_CMD="/sbin/ifconfig"
 # Requires that rc.conf be loaded first.
 #
 
+# The root filesystem depends on this interface and, for VLANs, its parent.
+iscsi_boot_interface()
+{
+	[ "$(kenv -q iscsi.boot.stage 2>/dev/null)" = ready ] || return 1
+	[ "$1" = "$(kenv -q iscsi.boot.interface 2>/dev/null)" ] ||
+	    [ "$1" = "$(kenv -q iscsi.boot.parent 2>/dev/null)" ]
+}
+
 # ifn_start ifn
 #	Bring up and configure an interface.  If some configuration is
 #	applied, print the interface configuration.
@@ -39,6 +47,7 @@ ifn_start()
 {
 	local ifn cfg
 	ifn="$1"
+	iscsi_boot_interface "$ifn" && return 0
 	cfg=1
 
 	[ -z "$ifn" ] && err 1 "ifn_start called without an interface"
@@ -62,6 +71,7 @@ ifn_stop()
 {
 	local ifn cfg
 	ifn="$1"
+	iscsi_boot_interface "$ifn" && return 0
 	cfg=1
 
 	[ -z "$ifn" ] && err 1 "ifn_stop called without an interface"
@@ -1452,6 +1462,7 @@ clone_down()
 	for ifn in ${cloned_interfaces} ${gif_interfaces}; do
 		# Parse ifn:ifopt.
 		OIFS=$IFS; IFS=:; set -- $ifn; ifn=$1; ifopt=$2; IFS=$OIFS
+		iscsi_boot_interface "$ifn" && continue
 		case $ifopt:$_sticky in
 		sticky:*)	continue ;;	# :sticky => not destroy
 		nosticky:*)	;;		# :nosticky => destroy
@@ -1594,6 +1605,7 @@ ifnet_rename()
 
 	# ifconfig_IF_name
 	for _if in ${*:-$(${IFCONFIG_CMD} -l)}; do
+		iscsi_boot_interface "$_if" && continue
 		_ifname=`get_if_var $_if ifconfig_IF_name`
 		if [ ! -z "$_ifname" ]; then
 			${IFCONFIG_CMD} $_if name $_ifname

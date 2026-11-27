@@ -45,6 +45,9 @@
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
+#include <sys/uio.h>
+#define ISCSI_BOOT_RESUME
+#include "../init/iscsi_boot.h"
 
 static void emergency(const char *, ...) __printflike(1, 2);
 
@@ -70,6 +73,10 @@ main(void)
 	/*
 	 * Ask the kernel to mount the new rootfs.
 	 */
+	if (iscsi_boot_prepare() != 0) {
+		emergency("cannot prepare iSCSI recovery daemon: %m");
+		_exit(1);
+	}
 	error = reboot(RB_REROOT);
 	if (error != 0) {
 		emergency("RB_REBOOT failed: %m");

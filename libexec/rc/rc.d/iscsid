@@ -18,6 +18,21 @@ required_modules="iscsi"
 
 load_rc_config $name
 
+if [ "$(kenv -q iscsi.boot.stage 2>/dev/null)" = ready ]; then
+	iscsid_enable=YES
+	pidfile=/dev/reroot/iscsi/tmp/iscsid.pid
+	procname=/dev/reroot/iscsi/rescue/iscsid
+	start_cmd=iscsi_boot_iscsid_start
+	iscsi_boot_iscsid_start()
+	{
+		if [ -n "$(check_pidfile "$pidfile" "$procname")" ]; then
+			return 0
+		fi
+		env TZ=UTC0 /dev/reroot/iscsi/rescue/iscsid \
+		    -r /dev/reroot/iscsi -P /tmp/iscsid.pid ${iscsid_flags}
+	}
+fi
+
 # doesn't make sense to run in a svcj: nojail keyword
 iscsid_svcj="NO"
 

@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
+# PROVIDE: iscsi_boot
+# REQUIRE: mountcritlocal
+# BEFORE: netif iscsid
+# KEYWORD: nojail
+
+. /etc/rc.subr
+name=iscsi_boot
+desc="Record the firmware iSCSI root configuration"
+start_cmd=iscsi_boot_start
+stop_cmd=:
+iscsi_boot_start()
+{
+	[ "$(kenv -q iscsi.boot.stage 2>/dev/null)" = ready ] || return 0
+	# Copy resolver inputs into RAM for other sessions managed by this daemon.
+	# Root recovery itself uses a numeric portal and needs no resolver files.
+	for file in hosts resolv.conf services; do
+		if [ -r "/etc/$file" ]; then
+			cp -L "/etc/$file" "/dev/reroot/iscsi/etc/$file" || return 1
+		fi
+	done
+	printf 'hosts: files dns\n' > /dev/reroot/iscsi/etc/nsswitch.conf
+	# This is a record for iscsictl, not a request to recreate the session.
+	(umask 077; /dev/reroot/iscsi/rescue/iscsi-boot-helper config > \
+	    /dev/reroot/iscsi.conf) || return 1
+}
+load_rc_config $name
+run_rc_command "$1"

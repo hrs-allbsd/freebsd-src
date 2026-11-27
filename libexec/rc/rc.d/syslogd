@@ -49,6 +49,11 @@ syslogd_precmd()
 		fi
 	done
 
+	if [ "$(kenv -q iscsi.boot.stage 2>/dev/null)" = ready ]; then
+		echo /dev/reroot/iscsi/tmp/run/log >> $sockfile
+	fi
+
+	#
 	#	If other sockets have been provided, change run_rc_command()'s
 	#	internal copy of $syslogd_flags to force use of specific
 	#	syslogd sockets.

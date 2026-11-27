@@ -193,7 +193,8 @@ IPFW+=		ipfw_netflow
 
 CONFGROUPS.${MK_ISCSI}+=	ISCSI
 ISCSIPACKAGE=			iscsi
-ISCSI=		iscsictl \
+ISCSI=		iscsi_boot \
+		iscsictl \
 		iscsid
 
 # natd is only built when ipfw is built

@@ -71,6 +71,10 @@
 #endif
 
 #include "pathnames.h"
+#ifdef RESCUE
+#define ISCSI_BOOT_RESUME
+#endif
+#include "iscsi_boot.h"
 
 /*
  * Sleep times; used to prevent thrashing.
@@ -397,7 +401,9 @@ invalid:
 	}
 
 #ifdef RESCUE
-	if (initial_transition != reroot_phase_two)
+	if (initial_transition != reroot_phase_two && !iscsi_boot_active())
+#else
+	if (!iscsi_boot_active())
 #endif
 	{
 		/*
@@ -804,6 +810,10 @@ reroot_phase_two(void)
 	/*
 	 * Ask the kernel to mount the new rootfs.
 	 */
+	if (iscsi_boot_prepare() != 0) {
+		emergency("cannot prepare iSCSI recovery daemon: %m");
+		goto out;
+	}
 	error = reboot(RB_REROOT);
 	if (error != 0) {
 		emergency("RB_REBOOT failed: %m");
