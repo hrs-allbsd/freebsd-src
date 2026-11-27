@@ -99,6 +99,76 @@ By default, the device nodes are left intact.
 While the connection is down all input/output operations are suspended, to be
 retried after the connection is reestablished.
 .El
+.Sh ISCSI ROOT RECOVERY
+For the opt-in iBFT bootstrap selected by
+.Va iscsi_boot_enable="YES" ,
+the firmware target, portal and initiator identify the boot session.
+Only that session uses the following
+.Pa /boot/loader.conf
+settings, in seconds:
+.Bl -tag -width indent
+.It Va iscsi_boot_login_timeout
+Maximum duration of each connection and login attempt.
+The default is 20; the range is 1 through 3600.
+.It Va iscsi_boot_unresponsive_timeout
+Maximum time without a valid iSCSI response during recovery.
+The default is 300; the range is 1 through 86400.
+TCP establishment, a reset, or malformed protocol data is not a response.
+.It Va iscsi_boot_recovery_timeout
+Maximum duration of the entire recovery episode, even if the target keeps
+returning authentication, authorization, or other login errors.
+The default is 600; it must be at least the unresponsive timeout
+and at most 86400.
+.It Va iscsi_boot_retry_max_interval
+Maximum backoff between failed attempts.
+The interval starts at the smaller of 2 seconds and this value,
+then doubles up to the limit.
+The default is 30; the range is 1 through 3600.
+Attempt duration is additional to this interval.
+Near either recovery deadline the interval is shortened to leave time for
+another login attempt; the deadline itself is never extended.
+.It Va iscsi_boot_failure_action
+The default,
+.Dq reboot ,
+reboots without synchronizing filesystems when a recovery deadline expires.
+This avoids waiting for an unavailable root disk, but unsynchronized writes
+may be lost and filesystem repair may be required on the next boot.
+The diagnostic setting
+.Dq wait
+reports the expired deadline and keeps retrying without rebooting.
+.El
+.Pp
+Invalid policy settings cause the entire policy to revert to its defaults,
+with a console diagnostic.
+These settings are OS policy, not standard iBFT fields, and do not control
+firmware connection attempts before the kernel starts.
+.Pp
+The initial budget starts when the boot session is added.
+After successful bootstrap, a new episode begins when a disconnection
+is detected;
+failure detection time precedes the recovery budget.
+Valid login responses renew only the unresponsive deadline, never the overall
+recovery deadline.
+Error class changes and momentary successful logins do not restart the budget.
+The bootstrap sets
+.Va kern.iscsi.boot_root_ready
+only after finding the specified LUN and validating its root filesystem.
+A usable session must then remain connected for five seconds before recovery
+is considered complete and the backoff is reset.
+Once the root has been validated, the same five-second stability requirement
+applies to subsequent reconnections.
+The per-session kernel monitor uses monotonic uptime and survives reroot;
+it does not need to read executables or configuration from the failed root disk.
+The existing RAM-resident
+.Xr iscsid 8
+continues to perform login and authentication.
+.Pp
+The root boot session must retain its CAM devices during recovery;
+leave
+.Va kern.iscsi.fail_on_disconnection
+at its default of zero.
+The bootstrap waits for the LUN under this policy instead of applying a
+separate fixed 60-second connection wait.
 .Sh SEE ALSO
 .Xr iser 4 ,
 .Xr iscsi.conf 5 ,

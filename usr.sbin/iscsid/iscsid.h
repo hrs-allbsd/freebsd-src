@@ -45,6 +45,8 @@
 struct iscsid_connection {
 	struct connection	conn;
 	int			conn_iscsi_fd;
+	unsigned int		conn_generation;
+	int			conn_failure_kind;
 	unsigned int		conn_session_id;
 	struct iscsi_session_conf	conn_conf;
 	struct iscsi_session_limits	conn_limits;
@@ -59,5 +61,6 @@ void			login(struct iscsid_connection *ic);
 void			discovery(struct iscsid_connection *ic);
 
 void			fail(const struct connection *, const char *);
+void			login_response(struct iscsid_connection *, unsigned);
 
 #endif /* !ISCSID_H */

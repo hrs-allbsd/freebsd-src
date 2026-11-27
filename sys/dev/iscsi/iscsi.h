@@ -31,6 +31,8 @@
 #ifndef ISCSI_H
 #define	ISCSI_H
 
+#include <dev/iscsi/iscsi_boot_policy.h>
+
 struct iscsi_softc;
 struct icl_conn;
 
@@ -106,6 +108,14 @@ struct iscsi_session {
 	bool				is_reconnecting;
 
 	bool				is_connected;
+	bool				is_boot;
+	bool				is_boot_expired;
+	struct iscsi_boot_policy		is_boot_policy;
+	time_t				is_boot_retry_at;
+	unsigned int			is_boot_retry_delay;
+	unsigned int			is_login_generation;
+	int				is_failure_kind;
+	int				is_login_status;
 
 	struct cam_devq			*is_devq;
 	struct cam_sim			*is_sim;

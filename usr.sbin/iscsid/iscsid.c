@@ -240,6 +240,8 @@ connection_new(int iscsi_fd, const struct iscsi_daemon_request *request)
 	conn->conn_protocol_level = 0;
 	conn->conn_initial_r2t = true;
 	conn->conn_iscsi_fd = iscsi_fd;
+	conn->conn_generation = request->idr_spare[1];
+	conn->conn_failure_kind = ISCSI_FAILURE_TRANSPORT;
 
 	conn->conn_session_id = request->idr_session_id;
 	memcpy(&conn->conn_conf, &request->idr_conf, sizeof(conn->conn_conf));
@@ -485,6 +487,18 @@ handoff(struct iscsid_connection *conn)
 }
 
 void
+login_response(struct iscsid_connection *conn, unsigned status)
+{
+	struct iscsi_daemon_response response = {
+		.idr_session_id = conn->conn_session_id,
+		.idr_generation = conn->conn_generation,
+		.idr_status = status,
+	};
+	if (ioctl(conn->conn_iscsi_fd, ISCSIDRESPONSE, &response) != 0 && errno != ENOTTY)
+		log_err(1, "ISCSIDRESPONSE");
+}
+
+void
 fail(const struct connection *base_conn, const char *reason)
 {
 	const struct iscsid_connection *conn;
@@ -496,6 +510,8 @@ fail(const struct connection *base_conn, const char *reason)
 
 	memset(&idf, 0, sizeof(idf));
 	idf.idf_session_id = conn->conn_session_id;
+	idf.idf_spare[0] = conn->conn_failure_kind;
+	idf.idf_spare[1] = conn->conn_generation;
 	strlcpy(idf.idf_reason, reason, sizeof(idf.idf_reason));
 
 	error = ioctl(conn->conn_iscsi_fd, ISCSIDFAIL, &idf);
@@ -521,6 +537,7 @@ capsicate(struct iscsid_connection *conn)
 		ISCSIDLIMITS,
 		ISCSIDHANDOFF,
 		ISCSIDFAIL,
+		ISCSIDRESPONSE,
 		ISCSISADD,
 		ISCSISREMOVE,
 		ISCSISMODIFY
@@ -642,10 +659,12 @@ handle_request(int iscsi_fd, const struct iscsi_daemon_request *request, int tim
 		setproctitle("%s", request->idr_conf.isc_target_addr);
 	}
 
+	if (request->idr_spare[0])
+		timeout = request->idr_conf.isc_login_timeout;
+	set_timeout(timeout);
 	conn = connection_new(iscsi_fd, request);
 	capsicate(conn);
 	limits(conn);
-	set_timeout(timeout);
 	login(conn);
 	if (conn->conn_conf.isc_discovery != 0)
 		discovery(conn);

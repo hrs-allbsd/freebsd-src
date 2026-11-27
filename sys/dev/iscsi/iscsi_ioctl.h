@@ -103,7 +103,9 @@ struct iscsi_session_state {
 	char		iss_reason[ISCSI_REASON_LEN];
 	char		iss_offload[ISCSI_OFFLOAD_LEN];
 	int		iss_max_send_data_segment_length;
-	int		iss_spare[3];
+	int		iss_failure_kind;
+	int		iss_last_response; /* Monotonic uptime seconds, not wall clock. */
+	int		iss_login_status; /* Status-Class << 8 | Status-Detail. */
 };
 
 /*
@@ -149,6 +151,20 @@ struct iscsi_daemon_fail {
 	char				idf_reason[ISCSI_REASON_LEN];
 	int				idf_spare[4];
 };
+
+/* Remaining spare fields retain the ioctl structure sizes and command ABI. */
+#define ISCSI_FAILURE_UNKNOWN 0
+#define ISCSI_FAILURE_TRANSPORT 1
+#define ISCSI_FAILURE_PROTOCOL 2
+#define ISCSI_FAILURE_AUTH 3
+#define ISCSI_FAILURE_TARGET 4
+struct iscsi_daemon_response {
+	unsigned int idr_session_id;
+	unsigned int idr_generation;
+	unsigned int idr_status;
+	unsigned int idr_spare;
+};
+#define ISCSIDRESPONSE _IOW('I', 0x08, struct iscsi_daemon_response)
 
 #define	ISCSIDWAIT	_IOR('I', 0x01, struct iscsi_daemon_request)
 #define	ISCSIDHANDOFF	_IOW('I', 0x02, struct iscsi_daemon_handoff)

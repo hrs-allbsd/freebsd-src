@@ -30,6 +30,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/kenv.h>
 #include <sys/bio.h>
 #include <sys/condvar.h>
 #include <sys/conf.h>
@@ -38,11 +39,13 @@
 #include <sys/file.h>
 #include <sys/kernel.h>
 #include <sys/kthread.h>
+#include <sys/linker.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/mutex.h>
 #include <sys/module.h>
+#include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
@@ -50,6 +53,7 @@
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/sx.h>
+#include <sys/taskqueue.h>
 
 #include <vm/uma.h>
 
@@ -69,6 +73,7 @@
 #include <dev/iscsi/iscsi_ioctl.h>
 #include <dev/iscsi/iscsi_proto.h>
 #include <dev/iscsi/iscsi.h>
+#include <dev/iscsi/iscsi_boot.h>
 
 #ifdef ICL_KERNEL_PROXY
 #include <sys/socketvar.h>
@@ -98,8 +103,79 @@ struct iscsi_daemon_request13 {
  */
 static struct iscsi_softc	*sc;
 
+/* Boot credentials must never be exported by kenv or readable by unprivileged users. */
+static int
+sysctl_iscsi_boot_auth(SYSCTL_HANDLER_ARGS)
+{
+	caddr_t kernel;
+	struct iscsi_boot_auth *auth;
+	int error;
+
+	error = priv_check(req->td, PRIV_KENV_SET);
+	if (error != 0)
+		return (error);
+	kernel = preload_search_by_type("elf kernel");
+	if (kernel == NULL)
+		kernel = preload_search_by_type("elf64 kernel");
+	if (kernel == NULL)
+		return (ENOENT);
+	auth = (void *)preload_search_info(kernel,
+	    MODINFO_METADATA | MODINFOMD_ISCSI_AUTH);
+	if (auth == NULL || auth->version != ISCSI_BOOT_AUTH_VERSION ||
+	    auth->method > 2)
+		return (ENOENT);
+	return (SYSCTL_OUT(req, auth, sizeof(*auth)));
+}
+SYSCTL_PROC(_kern, OID_AUTO, iscsi_boot_auth,
+    CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_MPSAFE | CTLFLAG_SKIP,
+    NULL, 0, sysctl_iscsi_boot_auth, "S,iscsi_boot_auth",
+    "Private iSCSI boot authentication (root only)");
+
 SYSCTL_NODE(_kern, OID_AUTO, iscsi, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
     "iSCSI initiator");
+static int boot_login_timeout = 20;
+static int boot_unresponsive_timeout = 300;
+static int boot_recovery_timeout = 600;
+static int boot_retry_max_interval = 30;
+static char boot_failure_action[16] = "reboot";
+static int boot_root_ready;
+static struct task boot_reboot_task;
+TUNABLE_INT("iscsi_boot_login_timeout", &boot_login_timeout);
+TUNABLE_INT("iscsi_boot_unresponsive_timeout", &boot_unresponsive_timeout);
+TUNABLE_INT("iscsi_boot_recovery_timeout", &boot_recovery_timeout);
+TUNABLE_INT("iscsi_boot_retry_max_interval", &boot_retry_max_interval);
+TUNABLE_STR("iscsi_boot_failure_action", boot_failure_action,
+    sizeof(boot_failure_action));
+SYSCTL_INT(_kern_iscsi, OID_AUTO, boot_root_ready, CTLFLAG_RW,
+    &boot_root_ready, 0, "Bootstrap has validated the root filesystem");
+
+static void
+iscsi_boot_reboot(void *arg __unused, int pending __unused)
+{
+	/* The root target is unavailable: syncing it can wait indefinitely. */
+	kern_reboot(RB_NOSYNC);
+}
+
+static bool
+iscsi_boot_matches(const struct iscsi_session_conf *conf)
+{
+	char target[ISCSI_NAME_LEN], initiator[ISCSI_NAME_LEN];
+	char ip[ISCSI_ADDR_LEN], port[16], portal[ISCSI_ADDR_LEN];
+	char stage[32];
+	if (!getenv_string("iscsi.boot.stage", stage, sizeof(stage)) ||
+	    (strcmp(stage, "bootstrap") != 0 && strcmp(stage, "ready") != 0))
+		return (false);
+	if (!getenv_string("iscsi.boot.target", target, sizeof(target)) ||
+	    !getenv_string("iscsi.boot.initiator", initiator, sizeof(initiator)) ||
+	    !getenv_string("iscsi.boot.portal", ip, sizeof(ip)) ||
+	    !getenv_string("iscsi.boot.port", port, sizeof(port)))
+		return (false);
+	snprintf(portal, sizeof(portal), "%s:%s", ip, port);
+	return (!conf->isc_discovery && strcmp(target, conf->isc_target) == 0 &&
+	    strcmp(initiator, conf->isc_initiator) == 0 &&
+	    strcmp(portal, conf->isc_target_addr) == 0);
+}
+
 static int debug = 1;
 SYSCTL_INT(_kern_iscsi, OID_AUTO, debug, CTLFLAG_RWTUN,
     &debug, 0, "Enable debug messages");
@@ -170,9 +246,9 @@ static int	iscsi_ioctl(struct cdev *dev, u_long cmd, caddr_t arg,
 		    int mode, struct thread *td);
 
 static struct cdevsw iscsi_cdevsw = {
-     .d_version = D_VERSION,
-     .d_ioctl   = iscsi_ioctl,
-     .d_name    = "iscsi",
+	    .d_version = D_VERSION,
+	    .d_ioctl   = iscsi_ioctl,
+	    .d_name    = "iscsi",
 };
 
 static void	iscsi_pdu_queue_locked(struct icl_pdu *request);
@@ -578,12 +654,29 @@ iscsi_session_terminate(struct iscsi_session *is)
 }
 
 static void
+iscsi_boot_retry(struct iscsi_session *is)
+{
+	unsigned delay;
+	ISCSI_SESSION_LOCK_ASSERT(is);
+	delay = iscsi_boot_policy_delay(&is->is_boot_policy, time_uptime,
+	    is->is_boot_retry_delay, boot_retry_max_interval, boot_login_timeout,
+	    boot_unresponsive_timeout, boot_recovery_timeout);
+	is->is_boot_retry_at = time_uptime + delay;
+	printf("iSCSI boot: login failure kind=%d status=%04x retry=%u elapsed=%jd\n",
+	    is->is_failure_kind, is->is_login_status, delay,
+	    (intmax_t)(time_uptime - is->is_boot_policy.start));
+	is->is_boot_retry_delay = MIN(is->is_boot_retry_delay * 2,
+	    (unsigned)boot_retry_max_interval);
+}
+
+static void
 iscsi_callout(void *context)
 {
 	struct icl_pdu *request;
 	struct iscsi_bhs_nop_out *bhsno;
 	struct iscsi_session *is;
 	bool reconnect_needed = false;
+	int expired;
 	sbintime_t sbt, pr;
 
 	is = context;
@@ -598,12 +691,43 @@ iscsi_callout(void *context)
 	pr  = mstosbt(10);
 	callout_schedule_sbt(&is->is_callout, sbt, pr, 0);
 
+	if (is->is_boot) {
+		bool recovering = is->is_boot_policy.recovering;
+		expired = iscsi_boot_policy_step(&is->is_boot_policy, time_uptime,
+		    is->is_connected, boot_root_ready &&
+		    time_uptime - is->is_boot_policy.last_reply < 5, boot_unresponsive_timeout,
+		    boot_recovery_timeout);
+		if (!recovering && is->is_boot_policy.recovering)
+			printf("iSCSI boot: recovery started (unresponsive=%d recovery=%d)\n",
+			    boot_unresponsive_timeout, boot_recovery_timeout);
+		if (recovering && !is->is_boot_policy.recovering) {
+			is->is_boot_retry_delay = MIN(2, boot_retry_max_interval);
+			is->is_boot_expired = false;
+			printf("iSCSI boot: recovery complete\n");
+		}
+		if (expired && !is->is_boot_expired) {
+			is->is_boot_expired = true;
+			printf("iSCSI boot: deadline %s elapsed=%jd action=%s\n",
+			    expired == ISCSI_BOOT_UNRESPONSIVE ? "unresponsive" : "recovery",
+			    (intmax_t)(time_uptime - is->is_boot_policy.start), boot_failure_action);
+			if (strcmp(boot_failure_action, "reboot") == 0)
+				taskqueue_enqueue(taskqueue_thread, &boot_reboot_task);
+		}
+	}
 	if (is->is_conf.isc_enable == 0)
 		goto out;
 
 	is->is_timeout++;
 
 	if (is->is_waiting_for_iscsid) {
+		if (is->is_boot_retry_at != 0) {
+			if (time_uptime >= is->is_boot_retry_at) {
+				is->is_boot_retry_at = 0;
+				is->is_timeout = 0;
+				cv_signal(&is->is_softc->sc_cv);
+			}
+			goto out;
+		}
 		if (iscsid_timeout > 0 && is->is_timeout > iscsid_timeout) {
 			ISCSI_SESSION_WARN(is, "timed out waiting for iscsid(8) "
 			    "for %d seconds; reconnecting",
@@ -617,6 +741,10 @@ iscsi_callout(void *context)
 		if (is->is_login_timeout > 0 && is->is_timeout > is->is_login_timeout) {
 			ISCSI_SESSION_WARN(is, "login timed out after %d seconds; "
 			    "reconnecting", is->is_timeout);
+			if (is->is_boot) {
+				is->is_failure_kind = ISCSI_FAILURE_TRANSPORT;
+				iscsi_boot_retry(is);
+			}
 			reconnect_needed = true;
 		}
 		goto out;
@@ -754,6 +882,8 @@ iscsi_pdu_update_statsn(const struct icl_pdu *response)
 	 * in some queue.
 	 */
 	is->is_timeout = 0;
+	if (is->is_boot)
+		is->is_boot_policy.last_reply = time_uptime;
 }
 
 static void
@@ -988,19 +1118,19 @@ skip_expdatasn:
 
 	if (bhssr->bhssr_response != BHSSR_RESPONSE_COMMAND_COMPLETED) {
 		ISCSI_SESSION_WARN(is, "service response 0x%x", bhssr->bhssr_response);
- 		if ((ccb->ccb_h.status & CAM_DEV_QFRZN) == 0) {
- 			xpt_freeze_devq(ccb->ccb_h.path, 1);
+			if ((ccb->ccb_h.status & CAM_DEV_QFRZN) == 0) {
+				xpt_freeze_devq(ccb->ccb_h.path, 1);
 			ISCSI_SESSION_DEBUG(is, "freezing devq");
 		}
- 		ccb->ccb_h.status = CAM_REQ_CMP_ERR | CAM_DEV_QFRZN;
+			ccb->ccb_h.status = CAM_REQ_CMP_ERR | CAM_DEV_QFRZN;
 	} else if (bhssr->bhssr_status == 0) {
 		ccb->ccb_h.status = CAM_REQ_CMP;
 	} else {
- 		if ((ccb->ccb_h.status & CAM_DEV_QFRZN) == 0) {
- 			xpt_freeze_devq(ccb->ccb_h.path, 1);
+			if ((ccb->ccb_h.status & CAM_DEV_QFRZN) == 0) {
+				xpt_freeze_devq(ccb->ccb_h.path, 1);
 			ISCSI_SESSION_DEBUG(is, "freezing devq");
 		}
- 		ccb->ccb_h.status = CAM_SCSI_STATUS_ERROR | CAM_DEV_QFRZN;
+			ccb->ccb_h.status = CAM_SCSI_STATUS_ERROR | CAM_DEV_QFRZN;
 		ccb->csio.scsi_status = bhssr->bhssr_status;
 	}
 
@@ -1451,7 +1581,8 @@ iscsi_ioctl_daemon_wait(struct iscsi_softc *sc,
 				ISCSI_SESSION_UNLOCK(is);
 				continue;
 			}
-			if (is->is_waiting_for_iscsid)
+			if (is->is_waiting_for_iscsid &&
+			    is->is_boot_retry_at <= time_uptime)
 				break;
 			ISCSI_SESSION_UNLOCK(is);
 		}
@@ -1476,6 +1607,8 @@ iscsi_ioctl_daemon_wait(struct iscsi_softc *sc,
 		is->is_waiting_for_iscsid = false;
 		is->is_login_phase = true;
 		is->is_reason[0] = '\0';
+		request->idr_spare[0] = is->is_boot;
+		request->idr_spare[1] = ++is->is_login_generation;
 		ISCSI_SESSION_UNLOCK(is);
 
 		request->idr_session_id = is->is_id;
@@ -1708,6 +1841,33 @@ iscsi_ioctl_daemon_handoff(struct iscsi_softc *sc,
 	return (0);
 }
 
+/* Only a validated iSCSI Login Response counts as login-time reachability. */
+static int
+iscsi_ioctl_daemon_response(struct iscsi_softc *sc,
+    const struct iscsi_daemon_response *response)
+{
+	struct iscsi_session *is;
+	int error = ESRCH;
+	sx_slock(&sc->sc_lock);
+	TAILQ_FOREACH(is, &sc->sc_sessions, is_next) {
+		if (is->is_id != response->idr_session_id)
+			continue;
+		ISCSI_SESSION_LOCK(is);
+		if (response->idr_generation != is->is_login_generation ||
+		    !is->is_login_phase)
+			error = ESTALE;
+		else {
+			is->is_boot_policy.last_reply = time_uptime;
+			is->is_login_status = response->idr_status;
+			error = 0;
+		}
+		ISCSI_SESSION_UNLOCK(is);
+		break;
+	}
+	sx_sunlock(&sc->sc_lock);
+	return (error);
+}
+
 static int
 iscsi_ioctl_daemon_fail(struct iscsi_softc *sc,
     struct iscsi_daemon_fail *fail)
@@ -1727,7 +1887,18 @@ iscsi_ioctl_daemon_fail(struct iscsi_softc *sc,
 	ISCSI_SESSION_LOCK(is);
 	ISCSI_SESSION_DEBUG(is, "iscsid(8) failed: %s",
 	    fail->idf_reason);
+	if (fail->idf_spare[1] != 0 &&
+	    (unsigned)fail->idf_spare[1] != is->is_login_generation) {
+		ISCSI_SESSION_UNLOCK(is);
+		sx_sunlock(&sc->sc_lock);
+		return (ESTALE);
+	}
 	strlcpy(is->is_reason, fail->idf_reason, sizeof(is->is_reason));
+	is->is_failure_kind = fail->idf_spare[0];
+	if (is->is_boot && is->is_login_phase) {
+		iscsi_boot_retry(is);
+		iscsi_session_reconnect(is);
+	}
 	//is->is_waiting_for_iscsid = false;
 	//is->is_login_phase = true;
 	//iscsi_session_reconnect(is);
@@ -2007,6 +2178,14 @@ iscsi_ioctl_session_add(struct iscsi_softc *sc, struct iscsi_session_add *isa)
 	is->is_conn->ic_receive = iscsi_receive_callback;
 	is->is_conn->ic_error = iscsi_error_callback;
 	is->is_conn->ic_prv0 = is;
+	is->is_boot = iscsi_boot_matches(&is->is_conf);
+	if (is->is_boot) {
+		is->is_conf.isc_login_timeout = boot_login_timeout;
+		is->is_boot_retry_delay = MIN(2, boot_retry_max_interval);
+		iscsi_boot_policy_start(&is->is_boot_policy, time_uptime);
+		printf("iSCSI boot: recovery started (unresponsive=%d recovery=%d)\n",
+		    boot_unresponsive_timeout, boot_recovery_timeout);
+	}
 	TAILQ_INIT(&is->is_outstanding);
 	STAILQ_INIT(&is->is_postponed);
 	mtx_init(&is->is_lock, "iscsi_lock", NULL, MTX_DEF);
@@ -2155,6 +2334,9 @@ iscsi_ioctl_session_list(struct iscsi_softc *sc, struct iscsi_session_list *isl)
 		iss.iss_first_burst_length = is->is_first_burst_length;
 		iss.iss_immediate_data = is->is_immediate_data;
 		iss.iss_connected = is->is_connected;
+		iss.iss_failure_kind = is->is_failure_kind;
+		iss.iss_last_response = is->is_boot_policy.last_reply;
+		iss.iss_login_status = is->is_login_status;
 
 		error = copyout(&iss, isl->isl_pstates + i, sizeof(iss));
 		if (error != 0) {
@@ -2253,6 +2435,9 @@ iscsi_ioctl(struct cdev *dev, u_long cmd, caddr_t arg, int mode,
 	case ISCSIDHANDOFF:
 		return (iscsi_ioctl_daemon_handoff(sc,
 		    (struct iscsi_daemon_handoff *)arg));
+	case ISCSIDRESPONSE:
+		return (iscsi_ioctl_daemon_response(sc,
+		    (struct iscsi_daemon_response *)arg));
 	case ISCSIDFAIL:
 		return (iscsi_ioctl_daemon_fail(sc,
 		    (struct iscsi_daemon_fail *)arg));
@@ -2728,6 +2913,20 @@ iscsi_load(void)
 {
 	int error;
 
+	if (boot_login_timeout < 1 || boot_login_timeout > 3600 ||
+	    boot_unresponsive_timeout < 1 || boot_unresponsive_timeout > 86400 ||
+	    boot_recovery_timeout < boot_unresponsive_timeout || boot_recovery_timeout > 86400 ||
+	    boot_retry_max_interval < 1 || boot_retry_max_interval > 3600 ||
+	    (strcmp(boot_failure_action, "reboot") != 0 &&
+	    strcmp(boot_failure_action, "wait") != 0)) {
+		printf("iSCSI boot: invalid recovery policy; using defaults\n");
+		boot_login_timeout = 20;
+		boot_unresponsive_timeout = 300;
+		boot_recovery_timeout = 600;
+		boot_retry_max_interval = 30;
+		strlcpy(boot_failure_action, "reboot", sizeof(boot_failure_action));
+	}
+	TASK_INIT(&boot_reboot_task, 0, iscsi_boot_reboot, NULL);
 	sc = malloc(sizeof(*sc), M_ISCSI, M_ZERO | M_WAITOK);
 	sx_init(&sc->sc_lock, "iscsi");
 	TAILQ_INIT(&sc->sc_sessions);
@@ -2782,6 +2981,7 @@ iscsi_unload(void)
 
 	iscsi_terminate_sessions(sc);
 
+	taskqueue_drain(taskqueue_thread, &boot_reboot_task);
 	uma_zdestroy(iscsi_outstanding_zone);
 	sx_destroy(&sc->sc_lock);
 	cv_destroy(&sc->sc_cv);

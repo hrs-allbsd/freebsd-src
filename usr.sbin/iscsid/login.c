@@ -219,8 +219,10 @@ login_receive(struct connection *conn)
 	const char *errorstr;
 	static bool initial = true;
 
+	((struct iscsid_connection *)conn)->conn_failure_kind = ISCSI_FAILURE_TRANSPORT;
 	response = pdu_new(conn);
 	pdu_receive(response);
+	((struct iscsid_connection *)conn)->conn_failure_kind = ISCSI_FAILURE_PROTOCOL;
 	if (response->pdu_bhs->bhs_opcode != ISCSI_BHS_OPCODE_LOGIN_RESPONSE) {
 		log_errx(1, "protocol error: received invalid opcode 0x%x",
 		    response->pdu_bhs->bhs_opcode);
@@ -237,6 +239,8 @@ login_receive(struct connection *conn)
 	if (bhslr->bhslr_version_active != 0x00)
 		log_errx(1, "received Login PDU with unsupported "
 		    "Version-active 0x%x", bhslr->bhslr_version_active);
+	login_response((struct iscsid_connection *)conn,
+	    (bhslr->bhslr_status_class << 8) | bhslr->bhslr_status_detail);
 	if (bhslr->bhslr_status_class == 1) {
 		login_handle_redirection((struct iscsid_connection *)conn,
 		    response);
@@ -246,6 +250,10 @@ login_receive(struct connection *conn)
 	if (bhslr->bhslr_status_class != 0) {
 		errorstr = login_target_error_str(bhslr->bhslr_status_class,
 		    bhslr->bhslr_status_detail);
+		((struct iscsid_connection *)conn)->conn_failure_kind =
+		    bhslr->bhslr_status_class == 2 &&
+		    (bhslr->bhslr_status_detail == 1 || bhslr->bhslr_status_detail == 2) ?
+		    ISCSI_FAILURE_AUTH : ISCSI_FAILURE_TARGET;
 		fail(conn, errorstr);
 		log_errx(1, "target returned error: %s", errorstr);
 	}
@@ -721,6 +729,7 @@ login_verify_mutual(const struct pdu *response)
                 log_errx(1, "received CHAP Response PDU with invalid CHAP_R");
 
 	if (strcmp(chap_n, conn->conn_conf.isc_mutual_user) != 0) {
+		conn->conn_failure_kind = ISCSI_FAILURE_AUTH;
 		fail(&conn->conn, "Mutual CHAP failed");
 		log_errx(1, "mutual CHAP authentication failed: wrong user");
 	}
@@ -728,6 +737,7 @@ login_verify_mutual(const struct pdu *response)
 	error = chap_authenticate(conn->conn_mutual_chap,
 	    conn->conn_conf.isc_mutual_secret);
 	if (error != 0) {
+		conn->conn_failure_kind = ISCSI_FAILURE_AUTH;
 		fail(&conn->conn, "Mutual CHAP failed");
                 log_errx(1, "mutual CHAP authentication failed: wrong secret");
 	}

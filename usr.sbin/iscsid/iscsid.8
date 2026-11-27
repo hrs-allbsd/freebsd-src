@@ -105,7 +105,17 @@ Specifies timeout for login session, after which the connection
 will be forcibly terminated.
 The default is 60.
 Setting it to 0 disables the timeout.
+For a firmware iBFT root session, the kernel supplies
+.Va iscsi_boot_login_timeout
+instead; see
+.Xr iscsi 4 .
 .El
+.Pp
+Validated login responses and structured failure categories are reported to
+the kernel so that the iBFT root recovery monitor can distinguish an
+unresponsive target from a target returning login errors.
+Authentication failure does not change the supplied credentials or permit
+an unauthenticated fallback.
 .Sh FILES
 .Bl -tag -width ".Pa /var/run/iscsid.pid" -compact
 .It Pa /dev/iscsi
