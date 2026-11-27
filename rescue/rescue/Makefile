@@ -280,7 +280,7 @@ CRUNCH_BUILDOPTS+=	CRUNCH_CFLAGS+=-I${OBJTOP}/lib/libiscsiutil
 .if ${MK_ISCSI} == "no"
 .error ISCSI_BOOT_RESCUE requires WITH_ISCSI
 .endif
-CRUNCH_PROGS_bin= cat echo kenv ls mkdir sh sleep test
+CRUNCH_PROGS_bin= cat echo kenv ls mkdir rm sh sleep test
 CRUNCH_PROGS_sbin= fsck_ffs ifconfig init mount reboot route sysctl umount
 CRUNCH_PROGS_usr.bin= iscsictl
 CRUNCH_PROGS_usr.sbin= iscsid
