@@ -45,6 +45,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libutil.h>
+#include <limits.h>
 #include <netdb.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -79,7 +80,8 @@ static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: iscsid [-P pidfile][-d][-m maxproc][-t timeout]\n");
+	fprintf(stderr, "usage: iscsid [-F fd][-P pidfile][-d][-m maxproc]\n"
+	    "              [-t timeout]\n");
 	exit(1);
 }
 
@@ -689,16 +691,21 @@ wait_for_children(bool block)
 int
 main(int argc, char **argv)
 {
-	int ch, debug = 0, error, iscsi_fd, maxproc = 30, retval, saved_errno,
-	    timeout = 60;
+	int ch, debug = 0, error, iscsi_fd = -1, maxproc = 30, retval,
+	    saved_errno, timeout = 60;
 	bool dont_daemonize = false;
 	struct pidfh *pidfh;
 	pid_t pid, otherpid;
 	const char *pidfile_path = DEFAULT_PIDFILE;
 	struct iscsi_daemon_request request;
 
-	while ((ch = getopt(argc, argv, "P:dl:m:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "F:P:dl:m:t:")) != -1) {
 		switch (ch) {
+		case 'F':
+			iscsi_fd = strtonum(optarg, 3, INT_MAX, NULL);
+			if (iscsi_fd < 3 || fcntl(iscsi_fd, F_GETFD) < 0)
+				usage();
+			break;
 		case 'P':
 			pidfile_path = optarg;
 			break;
@@ -735,7 +742,8 @@ main(int argc, char **argv)
 		    pidfile_path);
 	}
 
-	iscsi_fd = open(ISCSI_PATH, O_RDWR);
+	if (iscsi_fd == -1)
+		iscsi_fd = open(ISCSI_PATH, O_RDWR);
 	if (iscsi_fd < 0 && errno == ENOENT) {
 		saved_errno = errno;
 		retval = kldload("iscsi");
