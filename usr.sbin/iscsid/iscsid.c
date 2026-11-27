@@ -81,7 +81,7 @@ usage(void)
 {
 
 	fprintf(stderr, "usage: iscsid [-F fd][-P pidfile][-d][-m maxproc]\n"
-	    "              [-t timeout]\n");
+	    "              [-r directory][-t timeout]\n");
 	exit(1);
 }
 
@@ -691,15 +691,15 @@ wait_for_children(bool block)
 int
 main(int argc, char **argv)
 {
-	int ch, debug = 0, error, iscsi_fd = -1, maxproc = 30, retval,
+	int ch, debug = 0, error, iscsi_fd = -1, maxproc = 30, nullfd, retval,
 	    saved_errno, timeout = 60;
 	bool dont_daemonize = false;
 	struct pidfh *pidfh;
 	pid_t pid, otherpid;
-	const char *pidfile_path = DEFAULT_PIDFILE;
+	const char *chroot_path = NULL, *pidfile_path = DEFAULT_PIDFILE;
 	struct iscsi_daemon_request request;
 
-	while ((ch = getopt(argc, argv, "F:P:dl:m:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "F:P:dl:m:r:t:")) != -1) {
 		switch (ch) {
 		case 'F':
 			iscsi_fd = strtonum(optarg, 3, INT_MAX, NULL);
@@ -719,6 +719,9 @@ main(int argc, char **argv)
 		case 'm':
 			maxproc = atoi(optarg);
 			break;
+		case 'r':
+			chroot_path = optarg;
+			break;
 		case 't':
 			timeout = atoi(optarg);
 			break;
@@ -733,15 +736,6 @@ main(int argc, char **argv)
 
 	log_init(debug);
 
-	pidfh = pidfile_open(pidfile_path, 0600, &otherpid);
-	if (pidfh == NULL) {
-		if (errno == EEXIST)
-			log_errx(1, "daemon already running, pid: %jd.",
-			    (intmax_t)otherpid);
-		log_err(1, "cannot open or create pidfile \"%s\"",
-		    pidfile_path);
-	}
-
 	if (iscsi_fd == -1)
 		iscsi_fd = open(ISCSI_PATH, O_RDWR);
 	if (iscsi_fd < 0 && errno == ENOENT) {
@@ -755,8 +749,41 @@ main(int argc, char **argv)
 	if (iscsi_fd < 0)
 		log_err(1, "failed to open %s", ISCSI_PATH);
 
+	/* Open devices before chroot; the recovery root needs no devfs. */
+	if (chroot_path != NULL) {
+		if (!dont_daemonize) {
+			/* Keep device and pidfile descriptors clear of 0..2. */
+			if (iscsi_fd < 3) {
+				error = fcntl(iscsi_fd, F_DUPFD, 3);
+				if (error < 0)
+					log_err(1, "cannot duplicate iSCSI descriptor");
+				close(iscsi_fd);
+				iscsi_fd = error;
+			}
+			nullfd = open("/dev/null", O_RDWR);
+			if (nullfd < 0)
+				log_err(1, "cannot open /dev/null");
+			for (ch = 0; ch < 3; ch++)
+				if (dup2(nullfd, ch) < 0)
+					log_err(1, "cannot redirect standard descriptors");
+			if (nullfd > 2)
+				close(nullfd);
+		}
+		if (chroot(chroot_path) != 0 || chdir("/") != 0)
+			log_err(1, "cannot enter chroot %s", chroot_path);
+	}
+
+	pidfh = pidfile_open(pidfile_path, 0600, &otherpid);
+	if (pidfh == NULL) {
+		if (errno == EEXIST)
+			log_errx(1, "daemon already running, pid: %jd.",
+			    (intmax_t)otherpid);
+		log_err(1, "cannot open or create pidfile \"%s\"",
+		    pidfile_path);
+	}
+
 	if (dont_daemonize == false) {
-		if (daemon(0, 0) == -1) {
+		if (daemon(0, chroot_path != NULL) == -1) {
 			log_warn("cannot daemonize");
 			pidfile_remove(pidfh);
 			exit(1);

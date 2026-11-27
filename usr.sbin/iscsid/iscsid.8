@@ -37,6 +37,7 @@
 .Op Fl d
 .Op Fl l Ar loglevel
 .Op Fl m Ar maxproc
+.Op Fl r Ar directory
 .Op Fl t Ar seconds
 .Sh DESCRIPTION
 The
@@ -88,6 +89,17 @@ Specifies limit for concurrently running child processes handling
 connections.
 The default is 30.
 Setting it to 0 disables the limit.
+.It Fl r Ar directory
+Change the root directory before opening the PID file and serving requests.
+The initiator device and, when daemonizing, standard descriptors redirected
+to
+.Pa /dev/null
+are opened before entering the new root.
+The directory therefore needs no devfs mount.
+The PID file path is relative to the new root, which must contain its
+parent directory and any resolver files required for other sessions.
+This allows the memory backed boot recovery runtime to avoid nesting devfs
+inside tmpfs mounted below the original devfs instance.
 .It Fl t Ar seconds
 Specifies timeout for login session, after which the connection
 will be forcibly terminated.
