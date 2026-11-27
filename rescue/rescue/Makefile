@@ -275,5 +275,21 @@ CRUNCH_LIBS+=		${OBJTOP}/lib/libiscsiutil/libiscsiutil.a
 CRUNCH_BUILDOPTS+=	CRUNCH_CFLAGS+=-I${OBJTOP}/lib/libiscsiutil
 .endif
 
+# A small static userland for the embedded iBFT bootstrap image.
+.if defined(ISCSI_BOOT_RESCUE)
+.if ${MK_ISCSI} == "no"
+.error ISCSI_BOOT_RESCUE requires WITH_ISCSI
+.endif
+CRUNCH_PROGS_bin= cat echo kenv ls mkdir sh sleep test
+CRUNCH_PROGS_sbin= fsck_ffs ifconfig init mount reboot route sysctl umount
+CRUNCH_PROGS_usr.bin= iscsictl
+CRUNCH_PROGS_usr.sbin= iscsid
+CRUNCH_BUILDTOOLS= bin/sh
+CRUNCH_LIBS= ${OBJTOP}/lib/libifconfig/libifconfig.a \
+	${OBJTOP}/lib/libiscsiutil/libiscsiutil.a \
+	-l80211 -lufs -lcrypt -ledit -ljail -ltermcapw -lutil -lxo \
+	-lcam -lnv -lm -lmd -lbsdxml -lsbuf
+.endif
+
 .include <bsd.crunchgen.mk>
 .include <bsd.prog.mk>
