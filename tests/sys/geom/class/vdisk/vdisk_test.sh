@@ -51,7 +51,7 @@ fixed_vhd_body()
 	atf_check -o save:sector head -c 512 payload
 	atf_check "$mkimg" -s gpt -f vhdf -p freebsd-ufs:=payload -o image
 	before=$(sha256 -q image)
-	md=$(vdisk_md image vhd) || atf_fail "mdconfig failed"
+	md=$(vdisk_md image vhd -o readonly) || atf_fail "mdconfig failed"
 	out="${md}.vhd"
 	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "/dev/$md"
@@ -90,7 +90,10 @@ writable_fixed_vhd_body()
 	atf_check -o save:footer tail -c 512 image
 	md=$(vdisk_md image vhd) || atf_fail "mdconfig failed"
 	out="$md.vhd"
-	atf_check "$geom" vdisk attach -w "$md"
+	atf_check -s not-exit:0 -o ignore -e ignore \
+	    "$geom" vdisk attach -w "$md"
+	atf_check test ! -c "/dev/$out"
+	atf_check "$geom" vdisk attach "$md"
 	atf_check -o ignore gpart create -s GPT "$out"
 	atf_check -o ignore gpart add -t freebsd-ufs -s 8M "$out"
 	printf 'VDISK writable partition\n' > payload
@@ -103,16 +106,91 @@ writable_fixed_vhd_body()
 
 	md=$(vdisk_md image vhd -o readonly) || atf_fail "mdconfig failed"
 	out="$md.vhd"
-	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
-	    "$geom" vdisk attach -w "$md"
-	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "$md"
+	atf_check -s not-exit:0 -e match:'Read-only file system' \
+	    dd if=/dev/zero of="/dev/$out" bs=512 count=1 status=none
 	atf_check -o match:"$out[[:space:]]+GPT" gpart show -p "$out"
 	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
 	atf_check -o file:payload dd if="/dev/${out}p1" bs=512 count=1 status=none
 	atf_check -o file:footer tail -c 512 image
 }
 writable_fixed_vhd_cleanup()
+{
+	vdisk_cleanup
+}
+
+atf_test_case writable_dynamic_vhd cleanup
+writable_dynamic_vhd_head()
+{
+	atf_set descr "Grow a dynamic VHD across two blocks and reopen it"
+	atf_set require.user root
+	atf_set require.progs "mdconfig mkimg diskinfo"
+}
+writable_dynamic_vhd_body()
+{
+	local md out size grown capacity
+
+	vdisk_setup
+	atf_check "$mkimg" -f vhd -c 16M -o image
+	size=$(stat -f %z image)
+	atf_check -o save:footer tail -c 512 image
+	atf_check dd if=/dev/zero of=zero bs=512 count=2 status=none
+	printf 'First VHD block\n' > payload
+	atf_check truncate -s 1024 payload
+	printf 'Second VHD block\n' | dd of=payload bs=512 seek=1 \
+	    conv=notrunc status=none
+
+	md=$(vdisk_md image vhd) || atf_fail "mdconfig failed"
+	out="$md.vhd"
+	atf_check "$geom" vdisk attach "$md"
+	capacity=$(diskinfo "/dev/$out" | awk '{print $3}')
+	# mkimg uses 2 MiB blocks.  Cross the boundary at virtual LBA 8192.
+	atf_check -o file:zero dd if="/dev/$out" bs=512 skip=8191 \
+	    count=2 status=none
+	atf_check dd if=payload of="/dev/$out" bs=512 seek=8191 \
+	    count=2 status=none
+	grown=$(stat -f %z image)
+	atf_check_equal "$((size + 2 * (2097152 + 512)))" "$grown"
+	printf 'Dynamic VHD backing size: %s -> %s bytes\n' "$size" "$grown"
+	atf_check_equal "$capacity" "$(diskinfo "/dev/$out" | awk '{print $3}')"
+	atf_check -o file:footer tail -c 512 image
+	atf_check -o file:payload dd if="/dev/$out" bs=512 skip=8191 \
+	    count=2 status=none
+	atf_check dd if=zero of="/dev/$out" bs=512 seek=8190 \
+	    count=1 status=none
+	atf_check_equal "$grown" "$(stat -f %z image)"
+	atf_check "$geom" vdisk detach "$out"
+	atf_check mdconfig -d -u "$md"
+	atf_check rm md.units
+
+	md=$(vdisk_md image vhd -o readonly) || atf_fail "mdconfig failed"
+	out="$md.vhd"
+	atf_check "$geom" vdisk attach "$md"
+	atf_check -s not-exit:0 -e match:'Read-only file system' \
+	    dd if=/dev/zero of="/dev/$out" bs=512 count=1 status=none
+	atf_check -o file:payload dd if="/dev/$out" bs=512 skip=8191 \
+	    count=2 status=none
+	atf_check -o file:zero dd if="/dev/$out" bs=512 skip=8193 \
+	    count=2 status=none
+	atf_check "$geom" vdisk detach "$out"
+	atf_check mdconfig -d -u "$md"
+	atf_check rm md.units
+
+	# Simulate an interruption after extending the file but before
+	# writing its relocated footer.  Reopen using the leading copy.
+	atf_check truncate -s "$((grown + 512))" image
+	md=$(vdisk_md image vhd) || atf_fail "mdconfig failed"
+	out="$md.vhd"
+	atf_check "$geom" vdisk attach "$md"
+	atf_check -o file:payload dd if="/dev/$out" bs=512 skip=8191 \
+	    count=2 status=none
+	atf_check dd if=payload of="/dev/$out" bs=512 seek=12288 \
+	    count=2 status=none
+	atf_check -o file:footer tail -c 512 image
+	atf_check -o file:payload dd if="/dev/$out" bs=512 skip=12288 \
+	    count=2 status=none
+}
+writable_dynamic_vhd_cleanup()
 {
 	vdisk_cleanup
 }
@@ -162,10 +240,13 @@ vdisk_mapped()
 	    -f "$format" -p freebsd-ufs:=payload -o "image.$format"
 	md=$(vdisk_md "image.$format" "$suffix") || atf_fail "mdconfig failed"
 	out="$md.$suffix"
-	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
-	    "$geom" vdisk attach -w "$md"
 	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "$md"
+	if [ "$format" != vhd ]; then
+		atf_check -s not-exit:0 -e match:'Read-only file system' \
+		    dd if=/dev/zero of="/dev/$out" bs="$sectorsize" count=1 \
+		    status=none
+	fi
 	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
 	atf_check_equal "$sectorsize" "$(diskinfo "/dev/$out" | awk '{print $2}')"
 	atf_check -o file:payload dd if="/dev/${out}p1" bs=64k status=none
@@ -215,6 +296,7 @@ atf_init_test_cases()
 {
 	atf_add_test_case fixed_vhd
 	atf_add_test_case writable_fixed_vhd
+	atf_add_test_case writable_dynamic_vhd
 	atf_add_test_case invalid_vhd
 	atf_add_test_case mapped_formats
 	atf_add_test_case stream_vmdk

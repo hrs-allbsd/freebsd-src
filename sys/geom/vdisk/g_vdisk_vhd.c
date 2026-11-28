@@ -3,7 +3,10 @@
 
 #include <sys/param.h>
 #include <sys/endian.h>
+#include <sys/malloc.h>
 #include <sys/systm.h>
+
+#include <geom/geom.h>
 
 #include "g_vdisk_image.h"
 
@@ -77,10 +80,20 @@ g_vdisk_open_vhd(struct vdisk_image *image)
 	    footer, sizeof(footer));
 	if (error != 0)
 		return (error);
-	if (memcmp(footer, "conectix", 8) != 0)
-		return (ENOENT);
-	if (!vhd_checksum(footer, sizeof(footer), 64))
-		return (EINVAL);
+	if (memcmp(footer, "conectix", 8) != 0 ||
+	    !vhd_checksum(footer, sizeof(footer), 64)) {
+		int tail_error;
+
+		tail_error = memcmp(footer, "conectix", 8) == 0 ? EINVAL : ENOENT;
+		/* Growth may have been interrupted before the footer moved. */
+		error = g_vdisk_pread(image, 0, footer, sizeof(footer));
+		if (error != 0)
+			return (error);
+		if (memcmp(footer, "conectix", 8) != 0 ||
+		    be32dec(footer + 60) != VHD_DYNAMIC ||
+		    !vhd_checksum(footer, sizeof(footer), 64))
+			return (tail_error);
+	}
 	features = be32dec(footer + 8);
 	if ((features & 2) == 0 || (features & ~3U) != 0 ||
 	    be32dec(footer + 12) != VHD_VERSION_1)
@@ -99,38 +112,56 @@ g_vdisk_open_vhd(struct vdisk_image *image)
 		image->format = VDISK_VHDF;
 		return (0);
 	case VHD_DYNAMIC:
+		memcpy(image->u.vhd.footer, footer, sizeof(footer));
 		return (vhd_open_dynamic(image, offset));
 	default:
 		return (EOPNOTSUPP);
 	}
 }
 
+static int
+vhd_block_offset(const struct vdisk_image *image, uint64_t bat_offset,
+    uint64_t *base)
+{
+	uint8_t entry[4];
+	uint64_t length;
+	int error;
+
+	error = g_vdisk_pread(image, bat_offset, entry, sizeof(entry));
+	if (error != 0)
+		return (error);
+	if (be32dec(entry) == UINT32_MAX) {
+		*base = 0;
+		return (0);
+	}
+	*base = (uint64_t)be32dec(entry) * VDISK_BACKING_SECTOR;
+	length = (uint64_t)image->u.vhd.bitmap_size + image->u.vhd.block_size;
+	if (*base < image->u.vhd.data_start || !g_vdisk_range(*base, length,
+	    image->backing_size - VDISK_BACKING_SECTOR))
+		return (EINVAL);
+	return (0);
+}
+
 int
 g_vdisk_map_vhd(const struct vdisk_image *image, uint64_t off,
     struct vdisk_extent *extent)
 {
-	uint8_t bat[4], bitmap[VDISK_BACKING_SECTOR];
-	uint64_t base, end;
+	uint8_t bitmap[VDISK_BACKING_SECTOR];
+	uint64_t base;
 	uint32_t block, within, sector, bit, run, limit;
 	int error;
 
 	block = image->u.vhd.block_size;
 	within = off % block;
 	extent->length = block - within;
-	error = g_vdisk_pread(image, image->u.vhd.bat + (off / block) * 4,
-	    bat, sizeof(bat));
+	error = vhd_block_offset(image, image->u.vhd.bat + (off / block) * 4,
+	    &base);
 	if (error != 0)
 		return (error);
-	if (be32dec(bat) == UINT32_MAX) {
+	if (base == 0) {
 		extent->zero = true;
 		return (0);
 	}
-
-	base = (uint64_t)be32dec(bat) * VDISK_BACKING_SECTOR;
-	end = image->backing_size - VDISK_BACKING_SECTOR;
-	if (base < image->u.vhd.data_start || !g_vdisk_range(base,
-	    (uint64_t)image->u.vhd.bitmap_size + block, end))
-		return (EINVAL);
 	sector = within / VDISK_BACKING_SECTOR;
 	error = g_vdisk_pread(image, base + rounddown2(sector / 8,
 	    VDISK_BACKING_SECTOR), bitmap, sizeof(bitmap));
@@ -150,5 +181,129 @@ g_vdisk_map_vhd(const struct vdisk_image *image, uint64_t off,
 	extent->length = run * VDISK_BACKING_SECTOR -
 	    within % VDISK_BACKING_SECTOR;
 	extent->offset = base + image->u.vhd.bitmap_size + within;
+	return (0);
+}
+
+/*
+ * Move the trailing footer before reusing its sector as the block bitmap.
+ * Publish the BAT entry only after the new block has been initialized.
+ */
+static int
+vhd_alloc_block(struct vdisk_image *image, uint64_t bat_offset, uint64_t *base)
+{
+	struct g_consumer *cp;
+	uint8_t bat[VDISK_BACKING_SECTOR], head[VDISK_BACKING_SECTOR];
+	uint8_t *zero;
+	uint64_t bat_sector, length, offset;
+	size_t chunk;
+	int error;
+
+	cp = image->consumer;
+	*base = image->backing_size - VDISK_BACKING_SECTOR;
+	length = (uint64_t)image->u.vhd.bitmap_size + image->u.vhd.block_size;
+	if (*base / VDISK_BACKING_SECTOR >= UINT32_MAX ||
+	    length > INT64_MAX - image->backing_size)
+		return (EFBIG);
+
+	/* Keep a valid copy at offset zero across the extension. */
+	error = g_vdisk_pread(image, 0, head, sizeof(head));
+	if (error != 0)
+		return (error);
+	if (memcmp(head, image->u.vhd.footer, sizeof(head)) != 0) {
+		error = g_write_data(cp, 0, image->u.vhd.footer, sizeof(head));
+		if (error != 0)
+			return (error);
+		error = g_io_flush(cp);
+		if (error != 0)
+			return (error);
+	}
+	error = g_vdisk_grow(image, image->backing_size + length);
+	if (error != 0)
+		return (error);
+	error = g_write_data(cp, *base + length, image->u.vhd.footer,
+	    sizeof(image->u.vhd.footer));
+	if (error != 0)
+		return (error);
+	error = g_io_flush(cp);
+	if (error != 0)
+		return (error);
+
+	zero = g_malloc(65536, M_WAITOK | M_ZERO);
+	for (offset = 0; offset < length; offset += chunk) {
+		chunk = MIN(length - offset, 65536);
+		error = g_write_data(cp, *base + offset, zero, chunk);
+		if (error != 0)
+			break;
+	}
+	g_free(zero);
+	if (error != 0)
+		return (error);
+	error = g_io_flush(cp);
+	if (error != 0)
+		return (error);
+
+	bat_sector = rounddown2(bat_offset, VDISK_BACKING_SECTOR);
+	error = g_vdisk_pread(image, bat_sector, bat, sizeof(bat));
+	if (error != 0)
+		return (error);
+	be32enc(bat + bat_offset - bat_sector, *base / VDISK_BACKING_SECTOR);
+	return (g_write_data(cp, bat_sector, bat, sizeof(bat)));
+}
+
+int
+g_vdisk_write_vhd(struct vdisk_image *image, uint64_t off, void *src,
+    size_t len, size_t *completed)
+{
+	struct g_consumer *cp;
+	uint8_t bitmap[VDISK_BACKING_SECTOR], mask;
+	uint64_t base, bat_offset, bitmap_offset;
+	uint32_t block, within, sector, bit;
+	bool changed;
+	int error;
+
+	cp = image->consumer;
+	block = image->u.vhd.block_size;
+	within = off % block;
+	bat_offset = image->u.vhd.bat + (off / block) * 4;
+	error = vhd_block_offset(image, bat_offset, &base);
+	if (error != 0)
+		return (error);
+	if (base == 0) {
+		error = vhd_alloc_block(image, bat_offset, &base);
+		if (error != 0)
+			return (error);
+	}
+
+	sector = within / VDISK_BACKING_SECTOR;
+	bitmap_offset = base + rounddown2(sector / 8, sizeof(bitmap));
+	bit = sector % (sizeof(bitmap) * 8);
+	len = MIN(len, block - within);
+	len = MIN(len, (sizeof(bitmap) * 8 - bit) * VDISK_BACKING_SECTOR);
+	len = MIN(len, 65536);
+	error = g_vdisk_pread(image, bitmap_offset, bitmap, sizeof(bitmap));
+	if (error != 0)
+		return (error);
+	error = g_write_data(cp, base + image->u.vhd.bitmap_size + within,
+	    src, len);
+	if (error != 0)
+		return (error);
+
+	changed = false;
+	for (size_t n = 0; n < len / VDISK_BACKING_SECTOR; n++, bit++) {
+		mask = 0x80 >> (bit % 8);
+		if ((bitmap[bit / 8] & mask) == 0) {
+			bitmap[bit / 8] |= mask;
+			changed = true;
+		}
+	}
+	if (changed) {
+		error = g_io_flush(cp);
+		if (error != 0)
+			return (error);
+		error = g_write_data(cp, bitmap_offset, bitmap, sizeof(bitmap));
+		if (error != 0)
+			return (error);
+	}
+	*completed = len;
 	return (0);
 }

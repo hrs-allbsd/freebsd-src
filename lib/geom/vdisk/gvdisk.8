@@ -21,7 +21,6 @@ geom_vdisk_load="YES"
 .Pp
 .Nm
 .Cm attach
-.Op Fl w
 .Ar backing-provider
 .Nm
 .Cm detach
@@ -30,7 +29,7 @@ geom_vdisk_load="YES"
 The
 .Cm attach
 command identifies the virtual disk image on a GEOM provider and
-exposes its logical sectors through a read-only provider by default.
+exposes its logical sectors through a GEOM provider.
 The backing provider must have 512-byte sectors.
 A regular file can be exposed as a backing provider with
 .Xr mdconfig 8 .
@@ -48,10 +47,16 @@ The supported disk image formats are:
 .El
 .Pp
 A fixed-size VHD's provider capacity excludes the VHD footer.
-Specify
-.Fl w
-to allow writes to a fixed-size VHD on a writable backing provider.
-Writes through the VDISK provider do not modify the footer.
+A fixed-size VHD supports writes when its backing provider allows them.
+These writes do not modify the footer.
+A dynamically expanding VHD supports writes when its backing provider
+allows writes and supports growth, such as a writable vnode-backed
+.Xr md 4
+device.
+Writes to unallocated blocks grow the backing image without changing
+the capacity of the VDISK provider.
+The other image formats are read-only.
+To attach a VHD read-only, use a read-only backing provider.
 .Pp
 VHDX reports the logical sector size recorded in its metadata.
 The other formats expose 512-byte logical sectors.
@@ -87,7 +92,7 @@ Create a blank fixed-size VHD and write a GPT partition table to it.
 .Bd -literal -offset indent
 mkimg -f vhdf -c 16M -o disk.vhd
 md=$(mdconfig -a -t vnode -f disk.vhd)
-gvdisk attach -w "$md"
+gvdisk attach "$md"
 gpart create -s GPT "${md}.vhd"
 gpart add -t freebsd-ufs -s 8M "${md}.vhd"
 gvdisk detach "${md}.vhd"

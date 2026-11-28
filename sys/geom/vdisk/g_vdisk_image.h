@@ -28,6 +28,7 @@ struct vdisk_image {
 			uint64_t data_start;
 			uint32_t block_size;
 			uint32_t bitmap_size;
+			uint8_t footer[VDISK_BACKING_SECTOR];
 		} vhd;
 		struct {
 			uint64_t l1;
@@ -58,7 +59,10 @@ struct vdisk_extent {
 
 bool	g_vdisk_range(uint64_t, uint64_t, uint64_t);
 int	g_vdisk_pread(const struct vdisk_image *, uint64_t, void *, size_t);
+int	g_vdisk_grow(struct vdisk_image *, uint64_t);
 int	g_vdisk_open_vhd(struct vdisk_image *);
+int	g_vdisk_write_vhd(struct vdisk_image *, uint64_t, void *, size_t,
+	    size_t *);
 int	g_vdisk_map_vhd(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_qcow(struct vdisk_image *, const uint8_t *);
