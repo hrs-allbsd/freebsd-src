@@ -135,7 +135,9 @@ mapped_formats_head()
 mapped_formats_body()
 {
 	vdisk_setup
-	vdisk_mapped vhd vhd 512
+	for format in vhd qcow qcow2; do
+		vdisk_mapped "$format" "$format" 512
+	done
 }
 mapped_formats_cleanup()
 {

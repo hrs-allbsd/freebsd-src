@@ -30,6 +30,8 @@ struct g_vdisk_softc {
 static const char vdisk_suffix[][sizeof("vdisk")] = {
 	[VDISK_VHDF] = "vhd",
 	[VDISK_VHD] = "vhd",
+	[VDISK_QCOW] = "qcow",
+	[VDISK_QCOW2] = "qcow2",
 };
 
 bool
@@ -73,11 +75,20 @@ g_vdisk_pread(const struct vdisk_image *image, uint64_t offset, void *dst,
 static int
 g_vdisk_image_open(struct vdisk_image *image)
 {
+	uint8_t header[VDISK_BACKING_SECTOR];
 	int error;
 
 	image->sectorsize = VDISK_BACKING_SECTOR;
+	/* A fixed VHD can begin with arbitrary guest data. */
 	error = g_vdisk_open_vhd(image);
-	return (error == ENOENT ? EINVAL : error);
+	if (error != ENOENT)
+		return (error);
+	error = g_vdisk_pread(image, 0, header, sizeof(header));
+	if (error != 0)
+		return (error);
+	if (be32dec(header) == 0x514649fb)
+		return (g_vdisk_open_qcow(image, header));
+	return (EINVAL);
 }
 
 static int
@@ -90,6 +101,10 @@ g_vdisk_image_read(const struct vdisk_image *image, uint64_t off, void *dst,
 	switch (image->format) {
 	case VDISK_VHD:
 		error = g_vdisk_map_vhd(image, off, &extent);
+		break;
+	case VDISK_QCOW:
+	case VDISK_QCOW2:
+		error = g_vdisk_map_qcow(image, off, &extent);
 		break;
 	default:
 		return (EOPNOTSUPP);

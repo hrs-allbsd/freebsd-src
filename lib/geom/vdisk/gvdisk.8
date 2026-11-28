@@ -39,6 +39,8 @@ The supported disk image formats are:
 .It Sy "Format" Ta Sy "Provider suffix"
 .It "Fixed-size VHD" Ta Pa .vhd
 .It "Dynamically expanding VHD" Ta Pa .vhd
+.It QCOW Ta Pa .qcow
+.It QCOW2 Ta Pa .qcow2
 .El
 .Pp
 A fixed-size VHD's provider capacity excludes the VHD footer.
@@ -76,4 +78,17 @@ mdconfig -d -u "$md"
 .%Q "Microsoft Corporation"
 .%T "Virtual Hard Disk Image Format Specification, Version 1.0"
 .%U https://www.microsoft.com/en-us/download/details.aspx?id=23850
+.Re
+.Pp
+.Rs
+.%A "Mark McLoughlin"
+.%T "The QCOW Image Format"
+.%D "June 21, 2006"
+.%U https://www.burtonsys.com/qcow-image-format-version-1.html
+.Re
+.Pp
+.Rs
+.%Q "QEMU Project"
+.%T "Qcow2 Image File Format"
+.%U https://www.qemu.org/docs/master/interop/qcow2.html
 .Re
