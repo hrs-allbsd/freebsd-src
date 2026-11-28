@@ -3,6 +3,7 @@
 
 #include <sys/param.h>
 #include <sys/bio.h>
+#include <sys/endian.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -26,20 +27,83 @@ struct g_vdisk_softc {
 	struct task		task;
 };
 
-static int
-g_vdisk_image_open(struct vdisk_image *image __unused)
+static const char vdisk_suffix[][sizeof("vdisk")] = {
+	[VDISK_VHDF] = "vhd",
+	[VDISK_VHD] = "vhd",
+};
+
+bool
+g_vdisk_range(uint64_t offset, uint64_t length, uint64_t size)
 {
 
-	return (EOPNOTSUPP);
+	return (offset <= size && length <= size - offset);
+}
+
+/*
+ * Metadata offsets need not be sector-aligned.  Keep each backing BIO
+ * aligned and bounded independently of untrusted format metadata.
+ */
+int
+g_vdisk_pread(const struct vdisk_image *image, uint64_t offset, void *dst,
+    size_t length)
+{
+	uint8_t *buf, *p;
+	uint64_t start;
+	size_t skip, count;
+	int error;
+
+	g_topology_assert_not();
+	if (!g_vdisk_range(offset, length, image->backing_size))
+		return (EINVAL);
+	for (p = dst; length != 0; p += count, offset += count,
+	    length -= count) {
+		start = rounddown2(offset, VDISK_BACKING_SECTOR);
+		skip = offset - start;
+		count = MIN(length, 65536 - skip);
+		buf = g_read_data(image->consumer, start,
+		    roundup2(skip + count, VDISK_BACKING_SECTOR), &error);
+		if (buf == NULL)
+			return (error);
+		memcpy(p, buf + skip, count);
+		g_free(buf);
+	}
+	return (0);
 }
 
 static int
-g_vdisk_image_read(const struct vdisk_image *image __unused,
-    uint64_t off __unused, void *dst __unused, size_t len __unused,
-    size_t *completed __unused)
+g_vdisk_image_open(struct vdisk_image *image)
 {
+	int error;
 
-	return (EOPNOTSUPP);
+	image->sectorsize = VDISK_BACKING_SECTOR;
+	error = g_vdisk_open_vhd(image);
+	return (error == ENOENT ? EINVAL : error);
+}
+
+static int
+g_vdisk_image_read(const struct vdisk_image *image, uint64_t off, void *dst,
+    size_t len, size_t *completed)
+{
+	struct vdisk_extent extent = {0};
+	int error;
+
+	switch (image->format) {
+	case VDISK_VHD:
+		error = g_vdisk_map_vhd(image, off, &extent);
+		break;
+	default:
+		return (EOPNOTSUPP);
+	}
+	if (error != 0)
+		return (error);
+	len = MIN(len, extent.length);
+	if (extent.zero)
+		memset(dst, 0, len);
+	else
+		error = g_vdisk_pread(image, extent.offset, dst, len);
+	if (error == 0)
+		*completed = len;
+	return (error);
 }
 
 static void
@@ -111,6 +175,7 @@ static void
 g_vdisk_start(struct bio *bp)
 {
 	struct g_vdisk_softc *sc;
+	struct bio *cbp;
 	struct g_provider *pp;
 
 	pp = bp->bio_to;
@@ -122,10 +187,20 @@ g_vdisk_start(struct bio *bp)
 			return;
 		}
 		sc = pp->geom->softc;
-		mtx_lock(&sc->lock);
-		bioq_insert_tail(&sc->bios, bp);
-		mtx_unlock(&sc->lock);
-		taskqueue_enqueue(sc->queue, &sc->task);
+		if (sc->queue != NULL) {
+			mtx_lock(&sc->lock);
+			bioq_insert_tail(&sc->bios, bp);
+			mtx_unlock(&sc->lock);
+			taskqueue_enqueue(sc->queue, &sc->task);
+			return;
+		}
+		cbp = g_clone_bio(bp);
+		if (cbp == NULL) {
+			g_io_deliver(bp, ENOMEM);
+			return;
+		}
+		cbp->bio_done = g_std_done;
+		g_io_request(cbp, LIST_FIRST(&pp->geom->consumer));
 		return;
 	case BIO_WRITE:
 	case BIO_DELETE:
@@ -182,6 +257,7 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 			return (EBUSY);
 	}
 
+	/* Publish the name only after the format is known. */
 	gp = g_new_geomf(mp, "%s.vdisk", backing->name);
 	sc = g_malloc(sizeof(*sc), M_WAITOK | M_ZERO);
 	cp = g_new_consumer(gp);
@@ -195,7 +271,7 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 	sc->image.consumer = cp;
 	sc->image.backing_size = mediasize;
 	error = g_vdisk_image_open(&sc->image);
-	if (error == 0) {
+	if (error == 0 && sc->image.format != VDISK_VHDF) {
 		mtx_init(&sc->lock, "vdisk bio", NULL, MTX_DEF);
 		bioq_init(&sc->bios);
 		TASK_INIT(&sc->task, 0, g_vdisk_worker, sc);
@@ -212,6 +288,12 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 	if (error != 0)
 		goto fail;
 
+	/*
+	 * Change the geom's name before publication so class commands can
+	 * address it by the exported provider name.
+	 */
+	strlcpy(gp->name + strlen(backing->name) + 1,
+	    vdisk_suffix[sc->image.format], sizeof(vdisk_suffix[0]));
 	if (g_provider_by_name(gp->name) != NULL) {
 		error = EEXIST;
 		goto fail;
@@ -220,6 +302,10 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 	pp = g_new_providerf(gp, "%s", gp->name);
 	pp->mediasize = sc->image.size;
 	pp->sectorsize = sc->image.sectorsize;
+	if (sc->image.format == VDISK_VHDF) {
+		pp->stripesize = backing->stripesize;
+		pp->stripeoffset = backing->stripeoffset;
+	}
 	g_error_provider(pp, 0);
 	return (0);
 fail:

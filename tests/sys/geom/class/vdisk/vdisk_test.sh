@@ -4,6 +4,7 @@
 vdisk_setup()
 {
 	geom=$(atf_config_get vdisk_geom /sbin/geom)
+	mkimg=$(atf_config_get vdisk_mkimg /usr/bin/mkimg)
 }
 
 vdisk_md()
@@ -32,30 +33,118 @@ vdisk_cleanup()
 	return "$result"
 }
 
-atf_test_case unsupported_image cleanup
-unsupported_image_head()
+atf_test_case fixed_vhd cleanup
+fixed_vhd_head()
 {
-	atf_set descr "An image provider requires a VDISK format backend"
+	atf_set descr "Expose a fixed-size VHD as a read-only disk with GPT"
 	atf_set require.user root
-	atf_set require.progs "mdconfig"
+	atf_set require.progs "mdconfig mkimg gpart diskinfo"
 }
-unsupported_image_body()
+fixed_vhd_body()
 {
-	local md
+	local before md out size
 
 	vdisk_setup
-	atf_check truncate -s 2m image
-	md=$(vdisk_md image vdisk) || atf_fail "mdconfig failed"
+	printf 'VDISK partition payload\n' > payload
+	atf_check truncate -s 2m payload
+	atf_check -o save:sector head -c 512 payload
+	atf_check "$mkimg" -s gpt -f vhdf -p freebsd-ufs:=payload -o image
+	before=$(sha256 -q image)
+	md=$(vdisk_md image vhd) || atf_fail "mdconfig failed"
+	out="${md}.vhd"
+	atf_check test ! -c "/dev/$out"
+	atf_check "$geom" vdisk attach "/dev/$md"
+	atf_check -o match:"$out[[:space:]]+GPT" gpart show -p "$out"
+	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
+	size=$(stat -f %z image)
+	atf_check_equal "$((size - 512))" "$(diskinfo "/dev/$out" | awk '{print $3}')"
+	atf_check -o file:sector dd if="/dev/${out}p1" bs=512 count=1 status=none
+	atf_check -s not-exit:0 -e match:'Read-only file system' \
+	    dd if=sector of="/dev/$out" bs=512 count=1 status=none
+	atf_check_equal "$before" "$(sha256 -q image)"
+
+	atf_check -s not-exit:0 -e match:'open VDISK provider' \
+	    sh -c 'exec 3<"$1"; "$2" vdisk detach "$3"' sh "/dev/$out" "$geom" "$out"
+	atf_check "$geom" vdisk detach "$out"
+	atf_check -s not-exit:0 -e ignore gpart show "$out"
+}
+fixed_vhd_cleanup()
+{
+	vdisk_cleanup
+}
+
+atf_test_case invalid_vhd cleanup
+invalid_vhd_head()
+{
+	atf_set descr "Reject raw disks and VHDs with a bad checksum"
+	atf_set require.user root
+	atf_set require.progs "mdconfig mkimg"
+}
+invalid_vhd_body()
+{
+	local md sector
+
+	vdisk_setup
+	atf_check "$mkimg" -s gpt -f raw -p freebsd-ufs::2m -o raw
+	md=$(vdisk_md raw vhd) || atf_fail "mdconfig failed"
 	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
 	    "$geom" vdisk attach "$md"
-	atf_check test ! -c "/dev/${md}.vdisk"
+	atf_check test ! -c "/dev/${md}.vhd"
+
+	atf_check "$mkimg" -s gpt -f vhdf -p freebsd-ufs::2m -o corrupt
+	sector=$((($(stat -f %z corrupt) / 512 - 1) * 512))
+	printf '\001' | dd of=corrupt bs=1 seek="$((sector + 511))" \
+	    conv=notrunc status=none
+	md=$(vdisk_md corrupt vhd) || atf_fail "mdconfig failed"
+	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
+	    "$geom" vdisk attach "$md"
+	atf_check test ! -c "/dev/${md}.vhd"
 }
-unsupported_image_cleanup()
+invalid_vhd_cleanup()
+{
+	vdisk_cleanup
+}
+
+vdisk_mapped()
+{
+	local format=$1 suffix=$2 sectorsize=$3
+	local md out
+
+	atf_check truncate -s 20m payload
+	printf 'VDISK first extent\n' | dd of=payload conv=notrunc status=none
+	printf 'VDISK after a hole\n' | dd of=payload bs=1m seek=17 \
+	    conv=notrunc status=none
+	atf_check "$mkimg" -s gpt -S "$sectorsize" -P "$sectorsize" \
+	    -f "$format" -p freebsd-ufs:=payload -o "image.$format"
+	md=$(vdisk_md "image.$format" "$suffix") || atf_fail "mdconfig failed"
+	out="$md.$suffix"
+	atf_check test ! -c "/dev/$out"
+	atf_check "$geom" vdisk attach "$md"
+	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
+	atf_check_equal "$sectorsize" "$(diskinfo "/dev/$out" | awk '{print $2}')"
+	atf_check -o file:payload dd if="/dev/${out}p1" bs=64k status=none
+}
+
+atf_test_case mapped_formats cleanup
+mapped_formats_head()
+{
+	atf_set descr "Read mapped and sparse GPT partitions through VDISK"
+	atf_set require.user root
+	atf_set require.progs "mdconfig mkimg gpart diskinfo"
+}
+mapped_formats_body()
+{
+	vdisk_setup
+	vdisk_mapped vhd vhd 512
+}
+mapped_formats_cleanup()
 {
 	vdisk_cleanup
 }
 
 atf_init_test_cases()
 {
-	atf_add_test_case unsupported_image
+	atf_add_test_case fixed_vhd
+	atf_add_test_case invalid_vhd
+	atf_add_test_case mapped_formats
 }
