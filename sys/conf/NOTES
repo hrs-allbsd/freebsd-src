@@ -1519,6 +1519,11 @@ device		firmware	#firmware(9) support
 # files under aic/aic8800d80 in linux-firmware revision 9aaaf33adb15.
 # Retain LICENSES/LICENSE.aic with redistributed firmware.
 # Enable only on systems dedicating this module to Bluetooth.
+# With UART HCI stopped, write the CAM bus number to
+# hw.sdiob.aic8800_bt_reset to request SDIO re-enumeration.  This requires
+# an SDIO power sequence that resets the module and no attached SDIO
+# function drivers.  A successful write queues the rescan.  Wait for the
+# SDIO publication message before restarting UART HCI.
 options		AIC8800_BT
 
 # Kernel side iconv library

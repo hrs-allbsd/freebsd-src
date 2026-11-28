@@ -21,6 +21,7 @@ struct sdiob_softc {
 #define	NB_STATE_DEAD			0x0001
 #define	NB_STATE_SIM_ADDED		0x0002
 #define	NB_STATE_READY			0x0004
+#define	NB_STATE_REMOVING		0x0008
 
 	/* CAM side. */
 	struct card_info		cardinfo;

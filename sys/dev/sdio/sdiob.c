@@ -74,6 +74,9 @@
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+#ifdef AIC8800_BT
+#include <sys/sysctl.h>
+#endif
 
 #include <cam/cam.h>
 #include <cam/cam_ccb.h>
@@ -582,7 +585,13 @@ static int
 sdiob_detach(device_t dev)
 {
 
-	/* XXX TODO? */
+#ifdef AIC8800_BT
+	struct sdiob_softc *sc;
+
+	sc = device_get_softc(dev);
+	if (sc->nb_state == NB_STATE_REMOVING)
+		return (bus_generic_detach(dev));
+#endif
 	return (EOPNOTSUPP);
 }
 
@@ -943,6 +952,133 @@ sdio_newbus_sim_add(struct sdiob_softc *sc)
 	return (0);
 }
 
+#ifdef AIC8800_BT
+struct sdiob_reset_request {
+	int bus;
+	int error;
+};
+
+SYSCTL_NODE(_hw, OID_AUTO, sdiob, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "SDIO bridge");
+
+static void
+sdiob_reset_task(void *context, int pending __unused)
+{
+	struct sdiob_reset_request *req;
+	struct cam_periph *periph;
+	struct cam_path *path;
+	struct sdiob_softc *sc;
+	union ccb *scan;
+	u_int previous_state;
+
+	req = context;
+	req->error = ENXIO;
+	scan = xpt_alloc_ccb();
+	if (xpt_create_path(&path, NULL, req->bus, 0, 0) != CAM_REQ_CMP) {
+		xpt_free_ccb(scan);
+		return;
+	}
+	scan->ccb_h.path = path;
+	xpt_path_lock(path);
+	periph = cam_periph_find(path, SDIOB_NAME_S);
+	if (periph == NULL ||
+	    (periph->flags & CAM_PERIPH_INVALID) != 0)
+		goto unlock;
+	sc = periph->softc;
+	if (!sdiob_aic8800_bt_match(sc))
+		goto unlock;
+	if (sc->sdio_state != SDIO_STATE_READY || sc->dev == NULL) {
+		req->error = EBUSY;
+		goto unlock;
+	}
+	xpt_path_unlock(path);
+
+	/*
+	 * Discovery and reset run on the same taskqueue.  The CAM hold
+	 * taken by sdiobregister() keeps the old peripheral alive.
+	 */
+	bus_topo_lock();
+	if (!device_is_attached(sc->dev)) {
+		bus_topo_unlock();
+		req->error = EBUSY;
+		goto free_scan;
+	}
+	for (u_int i = 0; i < sc->cardinfo.num_funcs; i++) {
+		if (sc->child[i] != NULL && device_is_attached(sc->child[i])) {
+			bus_topo_unlock();
+			req->error = EBUSY;
+			goto free_scan;
+		}
+	}
+	previous_state = sc->nb_state;
+	sc->nb_state = NB_STATE_REMOVING;
+	req->error = device_delete_child(device_get_parent(sc->dev), sc->dev);
+	if (req->error == 0) {
+		sc->nb_state = NB_STATE_DEAD;
+		sc->dev = NULL;
+		memset(sc->child, 0, sizeof(sc->child));
+	} else {
+		sc->nb_state = previous_state;
+	}
+	bus_topo_unlock();
+	if (req->error != 0)
+		goto free_scan;
+
+	xpt_path_lock(path);
+	sc->sdio_state = SDIO_STATE_DEAD;
+	xpt_free_ccb(sc->ccb);
+	sc->ccb = NULL;
+	if ((periph->flags & CAM_PERIPH_INVALID) == 0) {
+		xpt_async(AC_LOST_DEVICE, periph->path, NULL);
+		cam_periph_invalidate(periph);
+	}
+	cam_periph_unhold(periph);
+	xpt_path_unlock(path);
+
+	/*
+	 * MMC probe power-cycles the SDIO pwrseq and announces the new card.
+	 * Normal discovery loads the firmware before publishing its children.
+	 */
+	xpt_rescan(scan);
+	return;
+
+unlock:
+	xpt_path_unlock(path);
+free_scan:
+	xpt_free_path(path);
+	xpt_free_ccb(scan);
+}
+
+static int
+sdiob_reset_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct sdiob_reset_request request;
+	struct task task;
+	int bus, error;
+
+	bus = -1;
+	error = sysctl_handle_int(oidp, &bus, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (bus < 0 || (int)(path_id_t)bus != bus ||
+	    (path_id_t)bus == CAM_BUS_WILDCARD)
+		return (EINVAL);
+
+	request.bus = bus;
+	request.error = EIO;
+	TASK_INIT(&task, 0, sdiob_reset_task, &request);
+	error = taskqueue_enqueue(taskqueue_sdiob, &task);
+	if (error != 0)
+		return (error);
+	taskqueue_drain(taskqueue_sdiob, &task);
+	return (request.error);
+}
+
+SYSCTL_PROC(_hw_sdiob, OID_AUTO, aic8800_bt_reset,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0, sdiob_reset_sysctl,
+    "I", "Reset an opted-in AIC8800D80 on the specified CAM bus");
+#endif
+
 static void
 sdiobdiscover(void *context, int pending)
 {
@@ -996,6 +1132,15 @@ sdiobdiscover(void *context, int pending)
 	error = sdio_newbus_sim_add(sc);
 	if (error != 0)
 		sc->nb_state = NB_STATE_DEAD;
+#ifdef AIC8800_BT
+	if (sdiob_aic8800_bt_match(sc)) {
+		if (error != 0)
+			xpt_print(periph->path,
+			    "AIC8800D80 SDIO publication failed: %d\n", error);
+		else
+			xpt_print(periph->path, "AIC8800D80 SDIO published\n");
+	}
+#endif
 
 	return;
 }
