@@ -33,6 +33,8 @@ static const char vdisk_suffix[][sizeof("vdisk")] = {
 	[VDISK_QCOW] = "qcow",
 	[VDISK_QCOW2] = "qcow2",
 	[VDISK_VHDX] = "vhdx",
+	[VDISK_VMDK] = "vmdk",
+	[VDISK_VMDKS] = "vmdk",
 };
 
 bool
@@ -91,6 +93,8 @@ g_vdisk_image_open(struct vdisk_image *image)
 		return (g_vdisk_open_qcow(image, header));
 	if (memcmp(header, "vhdxfile", 8) == 0)
 		return (g_vdisk_open_vhdx(image));
+	if (memcmp(header, "KDMV", 4) == 0)
+		return (g_vdisk_open_vmdk(image, header));
 	return (EINVAL);
 }
 
@@ -112,6 +116,11 @@ g_vdisk_image_read(const struct vdisk_image *image, uint64_t off, void *dst,
 	case VDISK_VHDX:
 		error = g_vdisk_map_vhdx(image, off, &extent);
 		break;
+	case VDISK_VMDK:
+		error = g_vdisk_map_vmdk(image, off, &extent);
+		break;
+	case VDISK_VMDKS:
+		return (g_vdisk_read_vmdks(image, off, dst, len, completed));
 	default:
 		return (EOPNOTSUPP);
 	}
@@ -390,3 +399,4 @@ static struct g_class g_vdisk_class = {
 
 DECLARE_GEOM_CLASS(g_vdisk_class, g_vdisk);
 MODULE_VERSION(geom_vdisk, 0);
+MODULE_DEPEND(g_vdisk, zlib, 1, 1, 1);

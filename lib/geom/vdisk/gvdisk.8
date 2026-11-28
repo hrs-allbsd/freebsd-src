@@ -42,12 +42,19 @@ The supported disk image formats are:
 .It QCOW Ta Pa .qcow
 .It QCOW2 Ta Pa .qcow2
 .It VHDX Ta Pa .vhdx
+.It "Sparse VMDK" Ta Pa .vmdk
+.It "Stream-optimized VMDK" Ta Pa .vmdk
 .El
 .Pp
 A fixed-size VHD's provider capacity excludes the VHD footer.
 VHDX reports the logical sector size recorded in its metadata.
 The other formats expose 512-byte logical sectors.
 Unallocated ranges in standalone sparse images read as zeroes.
+Stream-optimized VMDK grains are decompressed on demand.
+.Pp
+Disk images with backing files or parent disks, encrypted or compressed
+QCOW clusters, VHDX images that require log replay, and split VMDK
+extents are unsupported.
 .Pp
 The
 .Cm detach
@@ -99,4 +106,10 @@ mdconfig -d -u "$md"
 .%Q "Microsoft Corporation"
 .%T "[MS-VHDX]: Virtual Hard Disk v2 (VHDX) File Format"
 .%U https://learn.microsoft.com/openspecs/windows_protocols/ms-vhdx/
+.Re
+.Pp
+.Rs
+.%Q "VMware, Inc."
+.%T "Virtual Disk Format 5.0"
+.%U https://github.com/vmware/open-vmdk/blob/master/vmdk_50_technote.pdf
 .Re

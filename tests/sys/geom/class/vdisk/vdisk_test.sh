@@ -135,7 +135,7 @@ mapped_formats_head()
 mapped_formats_body()
 {
 	vdisk_setup
-	for format in vhd qcow qcow2; do
+	for format in vhd qcow qcow2 vmdk; do
 		vdisk_mapped "$format" "$format" 512
 	done
 	vdisk_mapped vhdx vhdx 4096
@@ -145,9 +145,30 @@ mapped_formats_cleanup()
 	vdisk_cleanup
 }
 
+atf_test_case stream_vmdk cleanup
+stream_vmdk_head()
+{
+	atf_set descr "Read and inflate grains from an mkimg stream-optimized VMDK"
+	atf_set require.user root
+	atf_set require.progs "mdconfig mkimg gpart diskinfo"
+}
+stream_vmdk_body()
+{
+	vdisk_setup
+	if ! "$mkimg" --formats | tr ' ' '\n' | grep -qx vmdks; then
+		atf_skip "mkimg does not support vmdks"
+	fi
+	vdisk_mapped vmdks vmdk 512
+}
+stream_vmdk_cleanup()
+{
+	vdisk_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case fixed_vhd
 	atf_add_test_case invalid_vhd
 	atf_add_test_case mapped_formats
+	atf_add_test_case stream_vmdk
 }
