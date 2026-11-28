@@ -3856,6 +3856,7 @@ geom/uzip/g_uzip_zstd.c		optional geom_uzip zstdio \
 geom/vdisk/g_vdisk.c		optional geom_vdisk
 geom/vdisk/g_vdisk_qcow.c		optional geom_vdisk
 geom/vdisk/g_vdisk_vhd.c		optional geom_vdisk
+geom/vdisk/g_vdisk_vhdx.c		optional geom_vdisk
 geom/virstor/binstream.c	optional geom_virstor
 geom/virstor/g_virstor.c	optional geom_virstor
 geom/virstor/g_virstor_md.c	optional geom_virstor

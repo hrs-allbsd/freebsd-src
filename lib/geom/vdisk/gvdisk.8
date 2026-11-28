@@ -41,10 +41,12 @@ The supported disk image formats are:
 .It "Dynamically expanding VHD" Ta Pa .vhd
 .It QCOW Ta Pa .qcow
 .It QCOW2 Ta Pa .qcow2
+.It VHDX Ta Pa .vhdx
 .El
 .Pp
 A fixed-size VHD's provider capacity excludes the VHD footer.
-The exported provider has 512-byte logical sectors.
+VHDX reports the logical sector size recorded in its metadata.
+The other formats expose 512-byte logical sectors.
 Unallocated ranges in standalone sparse images read as zeroes.
 .Pp
 The
@@ -91,4 +93,10 @@ mdconfig -d -u "$md"
 .%Q "QEMU Project"
 .%T "Qcow2 Image File Format"
 .%U https://www.qemu.org/docs/master/interop/qcow2.html
+.Re
+.Pp
+.Rs
+.%Q "Microsoft Corporation"
+.%T "[MS-VHDX]: Virtual Hard Disk v2 (VHDX) File Format"
+.%U https://learn.microsoft.com/openspecs/windows_protocols/ms-vhdx/
 .Re

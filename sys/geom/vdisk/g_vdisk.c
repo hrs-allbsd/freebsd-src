@@ -32,6 +32,7 @@ static const char vdisk_suffix[][sizeof("vdisk")] = {
 	[VDISK_VHD] = "vhd",
 	[VDISK_QCOW] = "qcow",
 	[VDISK_QCOW2] = "qcow2",
+	[VDISK_VHDX] = "vhdx",
 };
 
 bool
@@ -88,6 +89,8 @@ g_vdisk_image_open(struct vdisk_image *image)
 		return (error);
 	if (be32dec(header) == 0x514649fb)
 		return (g_vdisk_open_qcow(image, header));
+	if (memcmp(header, "vhdxfile", 8) == 0)
+		return (g_vdisk_open_vhdx(image));
 	return (EINVAL);
 }
 
@@ -105,6 +108,9 @@ g_vdisk_image_read(const struct vdisk_image *image, uint64_t off, void *dst,
 	case VDISK_QCOW:
 	case VDISK_QCOW2:
 		error = g_vdisk_map_qcow(image, off, &extent);
+		break;
+	case VDISK_VHDX:
+		error = g_vdisk_map_vhdx(image, off, &extent);
 		break;
 	default:
 		return (EOPNOTSUPP);

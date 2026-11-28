@@ -11,6 +11,7 @@ enum vdisk_format {
 	VDISK_VHD,
 	VDISK_QCOW,
 	VDISK_QCOW2,
+	VDISK_VHDX,
 };
 
 struct vdisk_image {
@@ -31,6 +32,12 @@ struct vdisk_image {
 			uint32_t cluster_size;
 			uint32_t l2_entries;
 		} qcow;
+		struct {
+			uint64_t bat;
+			uint64_t data_start;
+			uint32_t block_size;
+			uint32_t chunk_ratio;
+		} vhdx;
 	} u;
 };
 
@@ -47,6 +54,9 @@ int	g_vdisk_map_vhd(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_qcow(struct vdisk_image *, const uint8_t *);
 int	g_vdisk_map_qcow(const struct vdisk_image *, uint64_t,
+	    struct vdisk_extent *);
+int	g_vdisk_open_vhdx(struct vdisk_image *);
+int	g_vdisk_map_vhdx(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 
 #endif
