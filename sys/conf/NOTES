@@ -1512,6 +1512,15 @@ device		snp		#Snoop device - to look at pty/vty/etc..
 device		ccd		#Concatenated disk driver
 device		firmware	#firmware(9) support
 
+# AIC8800D80 U02 SDIO Bluetooth firmware loading.  Requires MMCCAM and
+# device firmware.  Set hw.sdiob.aic8800_bt=1 and preload firmware(9)
+# modules registering fw_adid_8800d80_u02, fw_patch_8800d80_u02, and
+# fw_patch_table_8800d80_u02.  Use the corresponding unmodified .bin
+# files under aic/aic8800d80 in linux-firmware revision 9aaaf33adb15.
+# Retain LICENSES/LICENSE.aic with redistributed firmware.
+# Enable only on systems dedicating this module to Bluetooth.
+options		AIC8800_BT
+
 # Kernel side iconv library
 options 	LIBICONV
 

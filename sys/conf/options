@@ -987,6 +987,7 @@ HN_DEBUG	opt_hn.h
 
 # CAM-based MMC stack
 MMCCAM
+AIC8800_BT	opt_aic8800_bt.h
 # Encrypted kernel crash dumps
 EKCD		opt_ekcd.h
 

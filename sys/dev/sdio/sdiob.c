@@ -62,6 +62,8 @@
  * messages from MMCCAM to newbus and back.
  */
 
+#include "opt_aic8800_bt.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/types.h>
@@ -87,6 +89,7 @@
 #include <dev/sdio/sdiob.h>
 #include <dev/sdio/sdio_subr.h>
 
+#include "sdiob_internal.h"
 #include "sdio_if.h"
 
 /* Discovery waits for CAM work that runs on taskqueue_thread. */
@@ -99,27 +102,6 @@ static TASKQUEUE_DEFINE_THREAD(sdiob);
 #define	DPRINTF(...)
 #define	DPRINTFDEV(_dev, ...)
 #endif
-
-struct sdiob_softc {
-	uint32_t			sdio_state;
-#define	SDIO_STATE_DEAD			0x0001
-#define	SDIO_STATE_INITIALIZING		0x0002
-#define	SDIO_STATE_READY		0x0004
-	uint32_t			nb_state;
-#define	NB_STATE_DEAD			0x0001
-#define	NB_STATE_SIM_ADDED		0x0002
-#define	NB_STATE_READY			0x0004
-
-	/* CAM side. */
-	struct card_info		cardinfo;
-	struct cam_periph		*periph;
-	union ccb			*ccb;
-	struct task			discover_task;
-
-	/* Newbus side. */
-	device_t			dev;	/* Ourselves. */
-	device_t			child[8];
-};
 
 /* -------------------------------------------------------------------------- */
 /*
@@ -139,8 +121,19 @@ sdioerror(union ccb *ccb, u_int32_t cam_flags, u_int32_t sense_flags)
 	return (cam_periph_error(ccb, cam_flags, sense_flags));
 }
 
-/* CMD52: direct byte access. */
 static int
+sdiob_r5_error(const struct mmc_command *cmd)
+{
+	const uint32_t errors = R5_COM_CRC_ERROR | R5_ILLEGAL_COMMAND |
+	    R5_ERROR | R5_FUNCTION_NUMBER | R5_OUT_OF_RANGE;
+
+	if (cmd->error != MMC_ERR_NONE || (cmd->resp[0] & errors) != 0)
+		return (EIO);
+	return (0);
+}
+
+/* CMD52: direct byte access. */
+int
 sdiob_rw_direct_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr, bool wr,
     uint8_t *val)
 {
@@ -173,6 +166,8 @@ sdiob_rw_direct_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr, bool wr,
 		/*mmc_data*/ 0,
 		/*timeout*/ sc->cardinfo.f[fn].timeout);
 	error = cam_periph_runccb(sc->ccb, sdioerror, CAM_FLAG_NONE, 0, NULL);
+	if (error == 0)
+		error = sdiob_r5_error(&sc->ccb->mmcio.cmd);
 	if (error != 0) {
 		if (sc->dev != NULL)
 			device_printf(sc->dev,
@@ -185,10 +180,8 @@ sdiob_rw_direct_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr, bool wr,
 		return (error);
 	}
 
-	/* TODO: Add handling of MMC errors */
-	/* ccb->mmcio.cmd.error ? */
-	if (wr == false)
-		*val = sc->ccb->mmcio.cmd.resp[0] & 0xff;
+	if (!wr)
+		*val = SD_R5_DATA(sc->ccb->mmcio.cmd.resp);
 
 	return (0);
 }
@@ -241,7 +234,7 @@ sdiob_write_direct(device_t dev, uint8_t fn, uint32_t addr, uint8_t val)
  * For byte mode, the maximum of blksz is the functions cur_blksize.
  * This function should ever only be called by sdio_rw_extended_sc()! 
  */
-static int
+int
 sdiob_rw_extended_cam(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
     bool wr, uint8_t *buffer, bool incaddr, uint32_t b_count, uint16_t blksz)
 {
@@ -332,6 +325,8 @@ sdiob_rw_extended_cam(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 
 	/* Execute. */
 	error = cam_periph_runccb(sc->ccb, sdioerror, CAM_FLAG_NONE, 0, NULL);
+	if (error == 0)
+		error = sdiob_r5_error(&sc->ccb->mmcio.cmd);
 	if (error != 0) {
 		if (sc->dev != NULL)
 			device_printf(sc->dev,
@@ -350,35 +345,19 @@ sdiob_rw_extended_cam(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 		return (error);
 	}
 
-	/* TODO: Add handling of MMC errors */
-	/* ccb->mmcio.cmd.error ? */
-	error = sc->ccb->mmcio.cmd.resp[0] & 0xff;
-	if (error != 0) {
-		if (sc->dev != NULL)
-			device_printf(sc->dev,
-			    "%s: Failed to %s address %#10x buffer %p size %u "
-			    "%s b_count %u blksz %u mmcio resp error=%d\n",
-			    __func__, (wr) ? "write to" : "read from", addr,
-			    buffer, len, (incaddr) ? "incr" : "fifo",
-			    b_count, blksz, error);
-		else
-			CAM_DEBUG(sc->ccb->ccb_h.path, CAM_DEBUG_INFO,
-			    ("%s: Failed to %s address %#10x buffer %p size %u "
-			    "%s b_count %u blksz %u mmcio resp error=%d\n",
-			    __func__, (wr) ? "write to" : "read from", addr,
-			    buffer, len, (incaddr) ? "incr" : "fifo",
-			    b_count, blksz, error));
-	}
-	return (error);
+	return (0);
 }
 
-static int
+int
 sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
     bool wr, uint32_t size, uint8_t *buffer, bool incaddr)
 {
 	int error;
 	uint32_t len;
 	uint32_t b_count;
+
+	if (size != 0 && sc->cardinfo.f[fn].cur_blksize == 0)
+		return (EINVAL);
 
 	/*
 	 * If block mode is supported and we have at least 4 bytes to write and
@@ -410,7 +389,7 @@ sdiob_rw_extended_sc(struct sdiob_softc *sc, uint8_t fn, uint32_t addr,
 	}
 
 	while (size > 0) {
-		len = MIN(size, sc->cardinfo.f[fn].cur_blksize);
+		len = MIN(size, MIN(sc->cardinfo.f[fn].cur_blksize, 512));
 
 		error = sdiob_rw_extended_cam(sc, fn, addr, wr, buffer, incaddr,
 		    0, len);
@@ -869,6 +848,12 @@ sdiob_get_card_info(struct sdiob_softc *sc)
 		if (error != 0)
 			break;
 
+		/* Use the common identification when this function has none. */
+		if (sc->cardinfo.f[fn].vendor == 0) {
+			sc->cardinfo.f[fn].vendor = sc->cardinfo.f[0].vendor;
+			sc->cardinfo.f[fn].device = sc->cardinfo.f[0].device;
+		}
+
 		/* Read the Standard SDIO Function Interface Code. */
 		fbr_addr = SD_IO_FBR_START * fn;
 		error = sdio_read_direct_sc(sc, 0, fbr_addr++, &val);
@@ -987,7 +972,11 @@ sdiobdiscover(void *context, int pending)
 	 */
 	cam_periph_lock(periph);
 	error = sdiob_get_card_info(sc);
-	if  (error == 0)
+#ifdef AIC8800_BT
+	if (error == 0 && sdiob_aic8800_bt_match(sc))
+		error = sdiob_aic8800_bt_load(sc);
+#endif
+	if (error == 0)
 		sc->sdio_state = SDIO_STATE_READY;
 	else
 		sc->sdio_state = SDIO_STATE_DEAD;
@@ -1169,3 +1158,7 @@ static struct periph_driver sdiobdriver =
 
 PERIPHDRIVER_DECLARE(SDIOB_NAME, sdiobdriver);
 MODULE_VERSION(SDIOB_NAME, 1);
+
+#ifdef AIC8800_BT
+MODULE_DEPEND(SDIOB_NAME, firmware, 1, 1, 1);
+#endif
