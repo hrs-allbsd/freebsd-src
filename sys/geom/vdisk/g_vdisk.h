@@ -5,6 +5,7 @@
 #define	_GEOM_VDISK_H_
 
 #define	G_VDISK_CLASS_NAME	"VDISK"
-#define	G_VDISK_VERSION		0
+#define	G_VDISK_VERSION		1
+#define	G_VDISK_VERSION_READONLY	0
 
 #endif

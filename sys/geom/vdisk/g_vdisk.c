@@ -21,6 +21,7 @@
 
 struct g_vdisk_softc {
 	struct vdisk_image	image;
+	bool			writable;
 	struct mtx		lock;
 	struct bio_queue_head	bios;
 	struct taskqueue	*queue;
@@ -187,18 +188,20 @@ g_vdisk_providergone(struct g_provider *pp)
 static int
 g_vdisk_access(struct g_provider *pp, int dr, int dw, int de)
 {
+	const struct g_vdisk_softc *sc;
 	struct g_consumer *cp;
 
-	if (dw > 0)
+	sc = pp->geom->softc;
+	if (dw > 0 && !sc->writable)
 		return (EROFS);
 	cp = LIST_FIRST(&pp->geom->consumer);
 
-	/* Exclude writes to the backing provider while the image is open. */
-	if (pp->acr == 0 && pp->ace == 0)
+	/* Exclude competing writes to the backing provider. */
+	if (pp->acr == 0 && pp->acw == 0 && pp->ace == 0)
 		de++;
-	else if (pp->acr + dr == 0 && pp->ace + de == 0)
+	else if (pp->acr + dr == 0 && pp->acw + dw == 0 && pp->ace + de == 0)
 		de--;
-	return (g_access(cp, dr, 0, de));
+	return (g_access(cp, dr, dw, de));
 }
 
 static void
@@ -206,17 +209,24 @@ g_vdisk_start(struct bio *bp)
 {
 	struct g_vdisk_softc *sc;
 	struct bio *cbp;
+	struct g_consumer *cp;
 	struct g_provider *pp;
 
 	pp = bp->bio_to;
+	sc = pp->geom->softc;
 	switch (bp->bio_cmd) {
+	case BIO_WRITE:
+		if (!sc->writable) {
+			g_io_deliver(bp, EROFS);
+			return;
+		}
+		/* FALLTHROUGH */
 	case BIO_READ:
 		if (bp->bio_offset < 0 || bp->bio_offset > pp->mediasize ||
 		    bp->bio_length > pp->mediasize - bp->bio_offset) {
 			g_io_deliver(bp, EIO);
 			return;
 		}
-		sc = pp->geom->softc;
 		if (sc->queue != NULL) {
 			mtx_lock(&sc->lock);
 			bioq_insert_tail(&sc->bios, bp);
@@ -224,24 +234,35 @@ g_vdisk_start(struct bio *bp)
 			taskqueue_enqueue(sc->queue, &sc->task);
 			return;
 		}
-		cbp = g_clone_bio(bp);
-		if (cbp == NULL) {
-			g_io_deliver(bp, ENOMEM);
+		break;
+	case BIO_FLUSH:
+		if (!sc->writable) {
+			g_io_deliver(bp, EOPNOTSUPP);
 			return;
 		}
-		cbp->bio_done = g_std_done;
-		g_io_request(cbp, LIST_FIRST(&pp->geom->consumer));
-		return;
-	case BIO_WRITE:
+		break;
 	case BIO_DELETE:
-		g_io_deliver(bp, EROFS);
+		g_io_deliver(bp, sc->writable ? EOPNOTSUPP : EROFS);
 		return;
 	case BIO_GETATTR:
 		if (g_handleattr_int(bp, "GEOM::candelete", 0))
 			return;
-		break;
+		/* FALLTHROUGH */
+	default:
+		g_io_deliver(bp, EOPNOTSUPP);
+		return;
 	}
-	g_io_deliver(bp, EOPNOTSUPP);
+
+	cp = LIST_FIRST(&pp->geom->consumer);
+	cbp = g_clone_bio(bp);
+	if (cbp == NULL) {
+		g_io_deliver(bp, ENOMEM);
+		return;
+	}
+	if (bp->bio_cmd == BIO_FLUSH)
+		cbp->bio_offset = cp->provider->mediasize;
+	cbp->bio_done = g_std_done;
+	g_io_request(cbp, cp);
 }
 
 static void
@@ -266,14 +287,14 @@ g_vdisk_destroy(struct gctl_req *req __unused, struct g_class *mp __unused,
 }
 
 static int
-g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
+g_vdisk_attach(struct g_class *mp, struct g_provider *backing, bool writable)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
 	struct g_provider *pp;
 	struct g_vdisk_softc *sc;
 	off_t mediasize;
-	int error;
+	int dw, error;
 
 	g_topology_assert();
 	mediasize = backing->mediasize;
@@ -301,6 +322,8 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 	sc->image.consumer = cp;
 	sc->image.backing_size = mediasize;
 	error = g_vdisk_image_open(&sc->image);
+	if (error == 0 && writable && sc->image.format != VDISK_VHDF)
+		error = EOPNOTSUPP;
 	if (error == 0 && sc->image.format != VDISK_VHDF) {
 		mtx_init(&sc->lock, "vdisk bio", NULL, MTX_DEF);
 		bioq_init(&sc->bios);
@@ -311,10 +334,17 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 		    "g_vdisk %s", backing->name);
 	}
 	g_topology_lock();
+	/* Confirm write access while the format probe still holds exclusivity. */
+	dw = 0;
+	if (error == 0 && writable) {
+		error = g_access(cp, 0, 1, 0);
+		if (error == 0)
+			dw = 1;
+	}
 	if ((gp->flags & G_GEOM_WITHER) != 0 || backing->error != 0 ||
 	    backing->mediasize != mediasize)
 		error = ENXIO;
-	g_access(cp, -1, 0, -1);
+	g_access(cp, -1, -dw, -1);
 	if (error != 0)
 		goto fail;
 
@@ -328,6 +358,7 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing)
 		error = EEXIST;
 		goto fail;
 	}
+	sc->writable = writable;
 	gp->softc = sc;
 	pp = g_new_providerf(gp, "%s", gp->name);
 	pp->mediasize = sc->image.size;
@@ -349,13 +380,14 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 {
 	struct g_geom *gp;
 	struct g_provider *pp;
-	const int *nargs;
+	const int *nargs, *writable;
 	const uint32_t *version;
 	int error;
 
 	g_topology_assert();
 	version = gctl_get_paraml(req, "version", sizeof(*version));
-	if (version == NULL || *version != G_VDISK_VERSION) {
+	if (version == NULL || (*version != G_VDISK_VERSION &&
+	    *version != G_VDISK_VERSION_READONLY)) {
 		gctl_error(req, "Userland and kernel VDISK versions differ.");
 		return;
 	}
@@ -365,10 +397,17 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		return;
 	}
 	if (strcmp(verb, "attach") == 0) {
+		writable = NULL;
+		if (*version == G_VDISK_VERSION) {
+			writable = gctl_get_paraml(req, "writable", sizeof(*writable));
+			if (writable == NULL)
+				return;
+		}
 		pp = gctl_get_provider(req, "arg0");
 		if (pp == NULL)
 			return;
-		error = g_vdisk_attach(mp, pp);
+		error = g_vdisk_attach(mp, pp,
+		    writable != NULL && *writable != 0);
 		if (error != 0)
 			gctl_error(req, "Cannot attach virtual disk image (error %d).",
 			    error);

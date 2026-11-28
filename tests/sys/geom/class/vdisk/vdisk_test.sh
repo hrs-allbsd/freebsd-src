@@ -9,11 +9,12 @@ vdisk_setup()
 
 vdisk_md()
 {
-	local md
+	local md image=$1 suffix=$2
 
-	md=$(mdconfig -a -t vnode -f "$PWD/$1") ||
+	shift 2
+	md=$(mdconfig -a -t vnode -f "$PWD/$image" "$@") ||
 	    atf_fail "Could not attach the test image"
-	echo "$md $2" >> md.units
+	echo "$md $suffix" >> md.units
 	echo "$md"
 }
 
@@ -73,6 +74,49 @@ fixed_vhd_cleanup()
 	vdisk_cleanup
 }
 
+atf_test_case writable_fixed_vhd cleanup
+writable_fixed_vhd_head()
+{
+	atf_set descr "Write GPT to a fixed VHD and reopen it with its footer intact"
+	atf_set require.user root
+	atf_set require.progs "mdconfig mkimg gpart"
+}
+writable_fixed_vhd_body()
+{
+	local md out
+
+	vdisk_setup
+	atf_check "$mkimg" -f vhdf -c 16M -o image
+	atf_check -o save:footer tail -c 512 image
+	md=$(vdisk_md image vhd) || atf_fail "mdconfig failed"
+	out="$md.vhd"
+	atf_check "$geom" vdisk attach -w "$md"
+	atf_check -o ignore gpart create -s GPT "$out"
+	atf_check -o ignore gpart add -t freebsd-ufs -s 8M "$out"
+	printf 'VDISK writable partition\n' > payload
+	atf_check truncate -s 512 payload
+	atf_check dd if=payload of="/dev/${out}p1" bs=512 count=1 status=none
+	atf_check "$geom" vdisk detach "$out"
+	atf_check mdconfig -d -u "$md"
+	atf_check rm md.units
+	atf_check -o file:footer tail -c 512 image
+
+	md=$(vdisk_md image vhd -o readonly) || atf_fail "mdconfig failed"
+	out="$md.vhd"
+	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
+	    "$geom" vdisk attach -w "$md"
+	atf_check test ! -c "/dev/$out"
+	atf_check "$geom" vdisk attach "$md"
+	atf_check -o match:"$out[[:space:]]+GPT" gpart show -p "$out"
+	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
+	atf_check -o file:payload dd if="/dev/${out}p1" bs=512 count=1 status=none
+	atf_check -o file:footer tail -c 512 image
+}
+writable_fixed_vhd_cleanup()
+{
+	vdisk_cleanup
+}
+
 atf_test_case invalid_vhd cleanup
 invalid_vhd_head()
 {
@@ -118,6 +162,8 @@ vdisk_mapped()
 	    -f "$format" -p freebsd-ufs:=payload -o "image.$format"
 	md=$(vdisk_md "image.$format" "$suffix") || atf_fail "mdconfig failed"
 	out="$md.$suffix"
+	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
+	    "$geom" vdisk attach -w "$md"
 	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "$md"
 	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
@@ -168,6 +214,7 @@ stream_vmdk_cleanup()
 atf_init_test_cases()
 {
 	atf_add_test_case fixed_vhd
+	atf_add_test_case writable_fixed_vhd
 	atf_add_test_case invalid_vhd
 	atf_add_test_case mapped_formats
 	atf_add_test_case stream_vmdk
