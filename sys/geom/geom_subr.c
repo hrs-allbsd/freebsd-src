@@ -688,28 +688,48 @@ g_error_provider(struct g_provider *pp, int error)
 	pp->error = error;
 }
 
+struct g_resize_event {
+	struct g_provider *pp;
+	struct bio *bp;
+	off_t size;
+};
+
 static void
 g_resize_provider_event(void *arg, int flag)
 {
-	struct g_hh00 *hh;
+	struct g_resize_event *event;
 	struct g_class *mp;
 	struct g_geom *gp;
 	struct g_provider *pp;
 	struct g_consumer *cp, *cp2;
+	struct bio *bp;
 	off_t size;
 
-	g_topology_assert();
-	if (g_shutdown)
+	event = arg;
+	pp = event->pp;
+	bp = event->bp;
+	size = event->size;
+	g_free(event);
+	if (flag == EV_CANCEL)
 		return;
 
-	hh = arg;
-	pp = hh->pp;
-	size = hh->size;
-	g_free(hh);
-
+	g_topology_assert();
 	G_VALID_PROVIDER(pp);
-	KASSERT(!(pp->flags & G_PF_WITHER),
-	    ("g_resize_provider_event but withered"));
+	if (g_shutdown || (pp->flags & (G_PF_ORPHAN | G_PF_WITHER)) != 0) {
+		if (bp != NULL)
+			g_io_deliver(bp, ENXIO);
+		return;
+	}
+	if (bp != NULL && size < pp->mediasize) {
+		g_io_deliver(bp, EINVAL);
+		return;
+	}
+	if (size == pp->mediasize) {
+		if (bp != NULL)
+			g_io_deliver(bp, 0);
+		return;
+	}
+
 	g_trace(G_T_TOPOLOGY, "g_resize_provider_event(%p)", pp);
 
 	LIST_FOREACH_SAFE(cp, &pp->consumers, consumers, cp2) {
@@ -729,6 +749,8 @@ g_resize_provider_event(void *arg, int flag)
 	}
 
 	pp->mediasize = size;
+	if (bp != NULL)
+		g_io_deliver(bp, 0);
 
 	LIST_FOREACH_SAFE(cp, &pp->consumers, consumers, cp2) {
 		gp = cp->geom;
@@ -757,19 +779,32 @@ g_resize_provider_event(void *arg, int flag)
 void
 g_resize_provider(struct g_provider *pp, off_t size)
 {
-	struct g_hh00 *hh;
+	struct g_resize_event *event;
 
 	G_VALID_PROVIDER(pp);
 	if (pp->flags & G_PF_WITHER)
 		return;
 
-	if (size == pp->mediasize)
-		return;
+	event = g_malloc(sizeof(*event), M_WAITOK | M_ZERO);
+	event->pp = pp;
+	event->size = size;
+	g_post_event(g_resize_provider_event, event, M_WAITOK, pp, NULL);
+}
 
-	hh = g_malloc(sizeof(*hh), M_WAITOK | M_ZERO);
-	hh->pp = pp;
-	hh->size = size;
-	g_post_event(g_resize_provider_event, hh, M_WAITOK, NULL);
+/*
+ * After growing the backing store, complete the BIO when the new capacity
+ * is published.  The pending BIO keeps its consumer and provider attached.
+ */
+void
+g_resize_provider_bio(struct bio *bp)
+{
+	struct g_resize_event *event;
+
+	event = g_malloc(sizeof(*event), M_WAITOK | M_ZERO);
+	event->pp = bp->bio_to;
+	event->bp = bp;
+	event->size = bp->bio_offset;
+	g_post_event(g_resize_provider_event, event, M_WAITOK, NULL);
 }
 
 struct g_provider *
@@ -1627,6 +1662,7 @@ db_print_bio_cmd(struct bio *bp)
 	case BIO_CMD1: db_printf("BIO_CMD1"); break;
 	case BIO_CMD2: db_printf("BIO_CMD2"); break;
 	case BIO_ZONE: db_printf("BIO_ZONE"); break;
+	case BIO_RESIZE: db_printf("BIO_RESIZE"); break;
 	default: db_printf("UNKNOWN"); break;
 	}
 	db_printf("\n");

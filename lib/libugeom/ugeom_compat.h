@@ -35,6 +35,7 @@ int	ugeom_topology_sleep(const void *, int);
 #define	g_topology_sleep(chan, timo)	ugeom_topology_sleep((chan), (timo))
 
 bool	ugeom_stopping(void);
+bool	ugeom_is_worker(void);
 int	ugeom_start_modules(bool);
 void	ugeom_stop_modules(void);
 

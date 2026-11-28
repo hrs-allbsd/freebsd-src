@@ -397,6 +397,34 @@ g_io_flush(struct g_consumer *cp)
 	return (error);
 }
 
+/*
+ * Request growth from a sleepable consumer context outside the GEOM service
+ * threads.  Success means the new size is usable for I/O.  Resize callbacks
+ * and tasting may still be in progress.
+ */
+int
+g_io_resize(struct g_consumer *cp, off_t size)
+{
+	struct bio *bp;
+	int error;
+
+	g_topology_assert_not();
+#ifdef _KERNEL
+	if (g_is_geom_thread(curthread))
+#else
+	if (ugeom_is_worker())
+#endif
+		return (EDEADLK);
+	bp = g_alloc_bio();
+	bp->bio_cmd = BIO_RESIZE;
+	bp->bio_flags |= BIO_ORDERED;
+	bp->bio_offset = size;
+	g_io_request(bp, cp);
+	error = biowait(bp, "gresize");
+	g_destroy_bio(bp);
+	return (error);
+}
+
 static int
 g_io_check(struct bio *bp)
 {
@@ -423,6 +451,7 @@ g_io_check(struct bio *bp)
 	case BIO_DELETE:
 	case BIO_SPEEDUP:
 	case BIO_FLUSH:
+	case BIO_RESIZE:
 		if (cp->acw == 0)
 			return (EPERM);
 		break;
@@ -444,6 +473,16 @@ g_io_check(struct bio *bp)
 		return (ENXIO);
 
 	switch(bp->bio_cmd) {
+	case BIO_RESIZE:
+		if ((pp->flags & G_PF_CANRESIZE) == 0)
+			return (EOPNOTSUPP);
+		if (bp->bio_offset <= 0 || pp->sectorsize == 0 ||
+		    bp->bio_offset % pp->sectorsize != 0 ||
+		    bp->bio_offset < pp->mediasize || bp->bio_length != 0 ||
+		    bp->bio_data != NULL ||
+		    (bp->bio_flags & BIO_ORDERED) == 0)
+			return (EINVAL);
+		break;
 	case BIO_READ:
 	case BIO_WRITE:
 	case BIO_DELETE:
@@ -693,7 +732,7 @@ g_io_deliver(struct bio *bp, int error)
 #else
 	direct = (pp->flags & G_PF_DIRECT_SEND) &&
 		 (cp->flags & G_CF_DIRECT_RECEIVE) &&
-		 curthread != g_up_td;
+		 bp->bio_cmd != BIO_RESIZE && curthread != g_up_td;
 	if (direct) {
 		/* Block direct execution if less then half of stack left. */
 		size_t	st, su;
@@ -1098,6 +1137,10 @@ g_format_bio(struct sbuf *sb, const struct bio *bp)
 	case BIO_FLUSH:
 		cmd = "FLUSH";
 		sbuf_printf(sb, "%s[%s]", pname, cmd);
+		return;
+	case BIO_RESIZE:
+		sbuf_printf(sb, "%s[RESIZE(size=%jd)]", pname,
+		    (intmax_t)bp->bio_offset);
 		return;
 	case BIO_ZONE: {
 		char *subcmd = NULL;

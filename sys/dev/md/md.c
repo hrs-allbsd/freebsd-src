@@ -1216,6 +1216,60 @@ md_handleattr(struct md_s *sc, struct bio *bp)
 	g_io_deliver(bp, EOPNOTSUPP);
 }
 
+static int
+md_grow_vnode(struct md_s *sc, off_t size)
+{
+	struct mount *mp;
+	struct vnode *vp;
+	struct vattr va;
+	int error;
+
+	sx_assert(&md_sx, SA_XLOCKED);
+	if (size < sc->mediasize)
+		return (EINVAL);
+	if (size == sc->mediasize)
+		return (0);
+
+	vp = sc->s_vnode.vnode;
+	do {
+		error = vn_start_write(vp, &mp, V_WAIT);
+		if (error != 0)
+			return (error);
+		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+		error = VOP_GETATTR(vp, &va, sc->cred);
+		if (error == 0 && size > va.va_size) {
+			error = vn_truncate_locked(vp, size,
+			    (sc->flags & MD_ASYNC) == 0, sc->cred);
+			if (error == 0)
+				sc->flags &= ~MD_VERIFY;
+		}
+		VOP_UNLOCK(vp);
+		vn_finished_write(mp);
+	} while (error == ERELOOKUP);
+
+	if (error == 0)
+		sc->mediasize = size;
+	return (error);
+}
+
+static void
+md_resize_bio(struct md_s *sc, struct bio *bp)
+{
+	int error;
+
+	/* Detach can hold md_sx while waiting for this worker. */
+	if (!sx_try_xlock(&md_sx)) {
+		g_io_deliver(bp, EBUSY);
+		return;
+	}
+	error = md_grow_vnode(sc, bp->bio_offset);
+	if (error == 0)
+		g_resize_provider_bio(bp);
+	sx_xunlock(&md_sx);
+	if (error != 0)
+		g_io_deliver(bp, error);
+}
+
 static void
 md_kthread(void *arg)
 {
@@ -1245,6 +1299,8 @@ md_kthread(void *arg)
 		mtx_unlock(&sc->queue_mtx);
 		if (bp->bio_cmd == BIO_GETATTR) {
 			md_handleattr(sc, bp);
+		} else if (bp->bio_cmd == BIO_RESIZE) {
+			md_resize_bio(sc, bp);
 		} else {
 			error = sc->start(sc, bp);
 			if (bp->bio_cmd == BIO_READ || bp->bio_cmd == BIO_WRITE) {
@@ -1345,6 +1401,8 @@ mdinit(struct md_s *sc)
 	case MD_NULL:
 		break;
 	}
+	if (sc->type == MD_VNODE && (sc->flags & MD_READONLY) == 0)
+		pp->flags |= G_PF_CANRESIZE;
 	sc->gp = gp;
 	sc->pp = pp;
 	sc->devstat = devstat_new_entry("md", sc->unit, sc->sectorsize,

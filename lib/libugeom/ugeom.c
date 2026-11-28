@@ -66,6 +66,30 @@ ugeom_access(struct g_provider *pp __unused, int dr __unused, int dw,
 	return (dw > 0 && !disk.writable ? EROFS : 0);
 }
 
+static int
+ugeom_grow(off_t size)
+{
+	struct stat st;
+	int error;
+
+	if (size < disk.size)
+		return (EINVAL);
+	if (size == disk.size)
+		return (0);
+	if (fstat(disk.fd, &st) == -1)
+		return (errno);
+	if (size > st.st_size) {
+		do {
+			error = ftruncate(disk.fd, size);
+		} while (error == -1 && errno == EINTR);
+		if (error == -1)
+			return (errno);
+		atomic_store(&dirty, true);
+	}
+	disk.size = size;
+	return (0);
+}
+
 static void
 ugeom_start(struct bio *bp)
 {
@@ -100,6 +124,13 @@ ugeom_start(struct bio *bp)
 		break;
 	case BIO_FLUSH:
 		error = ugeom_flush(true);
+		break;
+	case BIO_RESIZE:
+		error = ugeom_grow(bp->bio_offset);
+		if (error == 0) {
+			g_resize_provider_bio(bp);
+			return;
+		}
 		break;
 	case BIO_GETATTR:
 		if (g_handleattr_int(bp, "GEOM::candelete", 0))
@@ -137,6 +168,8 @@ attach_root(void *arg __unused, int flag)
 	pp->sectorsize = disk.sectorsize;
 	pp->stripesize = disk.stripesize;
 	pp->stripeoffset = disk.stripeoffset;
+	if (disk.writable && !disk.device)
+		pp->flags |= G_PF_CANRESIZE;
 	g_error_provider(pp, 0);
 }
 
@@ -192,6 +225,19 @@ g_init(void)
 		if (error != 0)
 			errc(1, error, "GEOM worker");
 	}
+}
+
+bool
+ugeom_is_worker(void)
+{
+	pthread_t self;
+
+	self = pthread_self();
+	for (size_t i = 0; i < nitems(threads); i++) {
+		if (pthread_equal(self, threads[i]))
+			return (true);
+	}
+	return (false);
 }
 
 bool

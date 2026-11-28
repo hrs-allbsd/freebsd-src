@@ -227,6 +227,7 @@ struct g_provider {
 #define	G_PF_ACCEPT_UNMAPPED	0x8
 #define G_PF_DIRECT_SEND	0x10
 #define G_PF_DIRECT_RECEIVE	0x20
+#define G_PF_CANRESIZE		0x40
 	LIST_HEAD(,g_geom_alias) aliases;
 
 	/* Two fields for the implementing class to use */
@@ -302,6 +303,7 @@ struct g_provider * g_new_providerf(struct g_geom *gp, const char *fmt, ...)
 void g_provider_add_alias(struct g_provider *pp, const char *fmt, ...)
     __printflike(2, 3);
 void g_resize_provider(struct g_provider *pp, off_t size);
+void g_resize_provider_bio(struct bio *bp);
 int g_retaste(struct g_class *mp);
 void g_spoil(struct g_provider *pp, struct g_consumer *cp);
 int g_std_access(struct g_provider *pp, int dr, int dw, int de);
@@ -340,6 +342,7 @@ void g_io_deliver(struct bio *bp, int error);
 int g_io_getattr(const char *attr, struct g_consumer *cp, int *len, void *ptr);
 int g_io_zonecmd(struct disk_zone_args *zone_args, struct g_consumer *cp);
 int g_io_flush(struct g_consumer *cp);
+int g_io_resize(struct g_consumer *cp, off_t size);
 int g_io_speedup(off_t shortage, u_int flags, size_t *resid,
     struct g_consumer *cp);
 void g_io_request(struct bio *bp, struct g_consumer *cp);

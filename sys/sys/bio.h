@@ -52,6 +52,7 @@
 #define BIO_CMD2	0x08	/* Available for local hacks */
 #define BIO_ZONE	0x09	/* Zone command */
 #define BIO_SPEEDUP	0x0a	/* Upper layers face shortage */
+#define BIO_RESIZE	0x0b	/* Grow provider to bio_offset bytes */
 
 /* bio_flags */
 #define BIO_ERROR	0x01	/* An error occurred processing this bio. */
