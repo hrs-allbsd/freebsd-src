@@ -88,6 +88,91 @@ gpt_read_only_image_body()
 	atf_check_equal "$before" "$(sha256 -q image)"
 }
 
+make_part_payload()
+{
+	printf 'payload through GEOM PART\n' > payload
+	atf_check truncate -s 2m payload
+	atf_check -o save:sector head -c 512 payload
+}
+
+atf_test_case mkimg_apm
+mkimg_apm_head()
+{
+	atf_set descr "Read a partition from an mkimg APM image"
+	atf_set require.progs mkimg
+}
+mkimg_apm_body()
+{
+	ugeom_setup
+	make_part_payload
+	atf_check mkimg -s apm -p freebsd-ufs:=payload -o image
+	atf_check -o match:'disk0[[:space:]]+APM' \
+	    "$ugeom" part image show -p disk0
+	atf_check -o match:'disk0s2[[:space:]]+freebsd-ufs' \
+	    "$ugeom" part image show -p disk0
+	atf_check -o file:sector "$ugeom" stream image -n 512 disk0s2
+}
+
+atf_test_case mkimg_mbr_bsd
+mkimg_mbr_bsd_head()
+{
+	atf_set descr "Read standalone and MBR-nested mkimg BSD disklabels"
+	atf_set require.progs mkimg
+}
+mkimg_mbr_bsd_body()
+{
+	ugeom_setup
+	make_part_payload
+	atf_check mkimg -s bsd -p freebsd-ufs:=payload -o bsd
+	atf_check -o match:'disk0[[:space:]]+BSD' "$ugeom" part bsd show -p disk0
+	atf_check -o file:sector "$ugeom" stream bsd -n 512 disk0a
+
+	atf_check mkimg -s mbr -p freebsd:=bsd -o image
+	atf_check -o match:'disk0[[:space:]]+MBR' \
+	    "$ugeom" part image show -p disk0
+	atf_check -o match:'disk0s1[[:space:]]+BSD' \
+	    "$ugeom" part image show -p disk0s1
+	atf_check -o file:sector "$ugeom" stream image -n 512 disk0s1a
+}
+
+atf_test_case mkimg_mbr_ebr
+mkimg_mbr_ebr_head()
+{
+	atf_set descr "Read multiple logical partitions from an mkimg EBR chain"
+	atf_set require.progs mkimg
+}
+mkimg_mbr_ebr_body()
+{
+	ugeom_setup
+	make_part_payload
+	atf_check mkimg -s ebr -p freebsd::2m -p fat32:=payload -o ebr
+	atf_check mkimg -s mbr -p ebr:=ebr -o image
+	atf_check -o match:'disk0s1[[:space:]]+EBR' \
+	    "$ugeom" part image show -p disk0s1
+	atf_check -o match:'disk0s1[+]00000001[[:space:]]+freebsd' \
+	    "$ugeom" part image show -p disk0s1
+	atf_check -o save:table "$ugeom" part image show -p disk0s1
+	provider=$(awk '$4 == "fat32" { print $3 }' table)
+	atf_check -o file:sector "$ugeom" stream image -n 512 "$provider"
+}
+
+atf_test_case bsd64_round_trip
+bsd64_round_trip_head()
+{
+	atf_set descr "Create and reopen a BSD64 disklabel"
+}
+bsd64_round_trip_body()
+{
+	ugeom_setup
+	make_part_payload
+	atf_check truncate -s 32m image
+	atf_check -o ignore "$ugeom" part image create -s BSD64 disk0
+	atf_check -o ignore "$ugeom" part image add -s 2m -t freebsd-ufs disk0
+	atf_check -o match:'^BSD64 ' "$ugeom" part image backup disk0
+	atf_check "$ugeom" stream image -w -i sector -n 512 disk0a
+	atf_check -o file:sector "$ugeom" stream image -n 512 disk0a
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case topology
@@ -95,4 +180,8 @@ atf_init_test_cases()
 	atf_add_test_case gpt_bootcode
 	atf_add_test_case gpt_write_policy
 	atf_add_test_case gpt_read_only_image
+	atf_add_test_case bsd64_round_trip
+	atf_add_test_case mkimg_apm
+	atf_add_test_case mkimg_mbr_bsd
+	atf_add_test_case mkimg_mbr_ebr
 }

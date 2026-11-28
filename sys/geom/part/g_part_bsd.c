@@ -26,6 +26,10 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <sys/disklabel.h>
+#else
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/disklabel.h>
@@ -40,6 +44,8 @@
 #include <sys/sbuf.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/part/g_part.h>
 

@@ -219,6 +219,19 @@ sbuf_printf_uuid(struct sbuf *sb, struct uuid *id)
 }
 
 void
+be_uuid_dec(const void *buffer, struct uuid *id)
+{
+	const uint8_t *p = buffer;
+
+	id->time_low = be32dec(p);
+	id->time_mid = be16dec(p + 4);
+	id->time_hi_and_version = be16dec(p + 6);
+	id->clock_seq_hi_and_reserved = p[8];
+	id->clock_seq_low = p[9];
+	memcpy(id->node, p + 10, sizeof(id->node));
+}
+
+void
 le_uuid_dec(const void *buffer, struct uuid *id)
 {
 	const uint8_t *p = buffer;

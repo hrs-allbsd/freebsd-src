@@ -26,6 +26,10 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#ifndef _KERNEL
+#include <ugeom_compat.h>
+#include <sys/apm.h>
+#else
 #include <sys/param.h>
 #include <sys/apm.h>
 #include <sys/bio.h>
@@ -40,6 +44,8 @@
 #include <sys/sbuf.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
+#endif
+
 #include <geom/geom.h>
 #include <geom/geom_int.h>
 #include <geom/part/g_part.h>
@@ -108,7 +114,7 @@ G_PART_SCHEME_DECLARE(g_part_apm);
 MODULE_VERSION(geom_part_apm, 0);
 
 static void
-swab(char *buf, size_t bufsz)
+apm_swab(char *buf, size_t bufsz)
 {
 	int i;
 	char ch;
@@ -196,7 +202,7 @@ apm_read_ent(struct g_consumer *cp, uint32_t blk, struct apm_ent *ent,
 	if (buf == NULL)
 		return (error);
 	if (tivo_series1)
-		swab(buf, pp->sectorsize);
+		apm_swab(buf, pp->sectorsize);
 	ent->ent_sig = be16dec(buf);
 	ent->ent_pmblkcnt = be32dec(buf + 4);
 	ent->ent_start = be32dec(buf + 8);

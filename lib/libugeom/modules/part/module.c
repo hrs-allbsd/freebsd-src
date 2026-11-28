@@ -9,7 +9,13 @@
 #include "ugeom_module.h"
 
 int g_part_usermode_event(int);
+int g_part_apm_register(void);
+int g_part_bsd_register(void);
+int g_part_bsd64_register(void);
+int g_part_ebr_register(void);
 int g_part_gpt_register(void);
+int g_part_ldm_register(void);
+int g_part_mbr_register(void);
 
 static int
 part_modevent(int event)
@@ -20,7 +26,19 @@ part_modevent(int event)
 		return (EOPNOTSUPP);
 	error = g_part_usermode_event(event);
 	if (error == 0)
+		error = g_part_apm_register();
+	if (error == 0)
+		error = g_part_bsd_register();
+	if (error == 0)
+		error = g_part_bsd64_register();
+	if (error == 0)
+		error = g_part_ebr_register();
+	if (error == 0)
 		error = g_part_gpt_register();
+	if (error == 0)
+		error = g_part_ldm_register();
+	if (error == 0)
+		error = g_part_mbr_register();
 	return (error);
 }
 
