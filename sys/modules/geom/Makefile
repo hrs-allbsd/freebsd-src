@@ -20,6 +20,7 @@ SUBDIR=	geom_cache \
 	geom_stripe \
 	geom_union \
 	geom_uzip \
+	geom_vdisk \
 	geom_virstor \
 	geom_zero \
 	geom_zoned

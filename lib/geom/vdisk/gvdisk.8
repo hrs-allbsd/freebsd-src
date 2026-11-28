@@ -1,0 +1,52 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
+.Dd November 29, 2026
+.Dt GVDISK 8
+.Os
+.Sh NAME
+.Nm gvdisk
+.Nd expose a virtual disk image as a GEOM provider
+.Sh SYNOPSIS
+To compile this driver into the kernel, add the following line to the
+kernel configuration file:
+.Bd -ragged -offset indent
+.Cd "options GEOM_VDISK"
+.Ed
+.Pp
+To load the driver as a module at boot time, add the following line to
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+geom_vdisk_load="YES"
+.Ed
+.Pp
+.Nm
+.Cm attach
+.Ar backing-provider
+.Nm
+.Cm detach
+.Ar vdisk-provider
+.Sh DESCRIPTION
+The
+.Cm attach
+command identifies the virtual disk image on a GEOM provider and
+exposes its logical sectors through a read-only provider.
+An image format backend must recognize the image before the
+provider can be created.
+The backing provider must have 512-byte sectors.
+A regular file can be exposed as a backing provider with
+.Xr mdconfig 8 .
+.Pp
+The
+.Cm detach
+command removes a VDISK provider.
+Detaching an open provider fails.
+.Pp
+The
+.Nm
+utility can also be invoked as
+.Cm geom vdisk .
+.Sh SEE ALSO
+.Xr geom 4 ,
+.Xr geom 8 ,
+.Xr gpart 8 ,
+.Xr mdconfig 8

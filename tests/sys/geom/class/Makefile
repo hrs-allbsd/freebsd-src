@@ -19,6 +19,7 @@ TESTS_SUBDIRS+=	shsec
 TESTS_SUBDIRS+=	stripe
 TESTS_SUBDIRS+=	union
 TESTS_SUBDIRS+=	uzip
+TESTS_SUBDIRS+=	vdisk
 TESTS_SUBDIRS+=	virstor
 TESTS_SUBDIRS+=	zoned
 
