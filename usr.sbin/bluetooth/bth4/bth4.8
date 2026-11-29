@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
-.Dd November 23, 2026
+.Dd November 30, 2026
 .Dt BTH4 8
 .Os
 .Sh NAME
@@ -40,6 +40,17 @@ to remove the stack, then terminate
 before resetting or powering off the controller.
 .Nm
 also attempts to remove any attached HCI and L2CAP nodes on termination.
+.Pp
+On an opted-in AIC8800D80 SDIO controller, use
+.Cm service bluetooth reselect Ar node bus tty baud
+to stop the UART transport, reselect the SDIO card, reload the Bluetooth
+firmware, and reconnect the stack.
+.Ar bus
+is the CAM bus number of the SDIO bridge.
+Use the UART and baud rate associated with that controller.
+All SDIO function drivers must be detached before recovery.
+If reselection or firmware transfer fails, the Bluetooth stack is left
+stopped.
 .Sh SEE ALSO
 .Xr ng_btsocket 4 ,
 .Xr ng_hci 4 ,

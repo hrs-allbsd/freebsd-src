@@ -36,6 +36,8 @@ desc="Bluetooth setup script"
 rcvar=
 start_cmd="bluetooth_start"
 stop_cmd="bluetooth_stop"
+extra_commands="reselect"
+reselect_cmd="bluetooth_reselect"
 required_modules="ng_bluetooth ng_hci ng_l2cap ng_btsocket"
 
 ##############################################################################
@@ -339,6 +341,56 @@ bluetooth_stop()
 	return 0
 }
 
+# Explicit SDIO recovery for a UART H4 transport with no active Wi-Fi driver.
+bluetooth_reselect()
+(
+	local dev bus tty baud lock pid i
+
+	if [ "$#" -ne 4 ]; then
+		warn "Usage: service bluetooth reselect bth4N bus tty baud"
+		return 1
+	fi
+	dev=$1
+	bus=$2
+	tty=$3
+	baud=$4
+	case "$dev" in
+	bth4[0-9]*) case "${dev#bth4}" in *[!0-9]*) return 1 ;; esac ;;
+	*) return 1 ;;
+	esac
+	case "$bus" in ''|*[!0-9]*) return 1 ;; esac
+	case "$tty" in /dev/*) [ -c "$tty" ] || return 1 ;; *) return 1 ;; esac
+	case "$baud" in ''|0|*[!0-9]*) return 1 ;; esac
+	sysctl -n hw.sdiob.aic8800_bt_reselect >/dev/null || return 1
+
+	lock=/var/run/bluetooth-reselect.$dev
+	mkdir -m 700 "$lock" || return 1
+	trap 'rmdir "$lock"' EXIT
+	trap 'exit 1' HUP INT TERM
+	bluetooth_stop "$dev" || return 1
+	if ngctl show "$dev:" >/dev/null 2>&1; then
+		ngctl shutdown "$dev:" || return 1
+	fi
+	sysctl "hw.sdiob.aic8800_bt_reselect=$bus" || return 1
+
+	/usr/sbin/bth4 "$dev" "$tty" "$baud" </dev/null >/dev/null 2>&1 &
+	pid=$!
+	trap 'kill -TERM "$pid" 2>/dev/null; rmdir "$lock"' EXIT
+	for i in 1 2 3 4 5; do
+		if ngctl show "$dev:" >/dev/null 2>&1; then
+			if (bluetooth_start "$dev"); then
+				trap 'rmdir "$lock"' EXIT
+				return 0
+			fi
+			break
+		fi
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 1
+	done
+	warn "Unable to reconnect Bluetooth transport $dev"
+	return 1
+)
+
 ##############################################################################
 # Start here
 ##############################################################################
@@ -349,5 +401,5 @@ hccontrol="${bluetooth_hccontrol:-/usr/sbin/hccontrol}"
 # doesn't make sense to run in a svcj: nojail keyword
 bluetooth_svcj="NO"
 
-run_rc_command $*
+run_rc_command "$@"
 
