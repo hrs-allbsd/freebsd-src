@@ -62,6 +62,7 @@ void	ukern_panic(const char *, ...) __dead2 __printflike(1, 2);
 #define	__read_mostly
 #define	MODULE_DEPEND(...)
 #define	MODULE_VERSION(...)
+#define	arc4rand(buf, len, reseed)	arc4random_buf((buf), (len))
 
 #define	cold			0
 #define	bootverbose		0

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
+#ifdef _KERNEL
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/endian.h>
@@ -11,6 +12,9 @@
 #include <sys/mutex.h>
 #include <sys/systm.h>
 #include <sys/taskqueue.h>
+#else
+#include <ugeom_compat.h>
+#endif
 
 #include <geom/geom.h>
 #include <geom/geom_ctl.h>
@@ -286,6 +290,30 @@ g_vdisk_worker(void *arg, int pending __unused)
 	}
 }
 
+static int
+g_vdisk_create_worker(struct g_vdisk_softc *sc, const char *name)
+{
+	int error;
+
+	mtx_init(&sc->lock, "vdisk bio", NULL, MTX_DEF);
+	bioq_init(&sc->bios);
+	TASK_INIT(&sc->task, 0, g_vdisk_worker, sc);
+	sc->queue = taskqueue_create("vdisk", M_WAITOK, taskqueue_thread_enqueue,
+	    &sc->queue);
+	if (sc->queue == NULL) {
+		mtx_destroy(&sc->lock);
+		return (ENOMEM);
+	}
+	error = taskqueue_start_threads(&sc->queue, 1, PI_DISK, "g_vdisk %s",
+	    name);
+	if (error != 0) {
+		taskqueue_free(sc->queue);
+		sc->queue = NULL;
+		mtx_destroy(&sc->lock);
+	}
+	return (error);
+}
+
 static void
 g_vdisk_free(struct g_vdisk_softc *sc)
 {
@@ -374,8 +402,8 @@ g_vdisk_start(struct bio *bp)
 	if (sc->queue != NULL) {
 		mtx_lock(&sc->lock);
 		bioq_insert_tail(&sc->bios, bp);
-		mtx_unlock(&sc->lock);
 		taskqueue_enqueue(sc->queue, &sc->task);
+		mtx_unlock(&sc->lock);
 		return;
 	}
 
@@ -522,15 +550,8 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	sc->image.consumer = cp;
 	sc->image.backing_size = mediasize;
 	error = g_vdisk_image_open(&sc->image);
-	if (error == 0 && sc->image.format != VDISK_VHDF) {
-		mtx_init(&sc->lock, "vdisk bio", NULL, MTX_DEF);
-		bioq_init(&sc->bios);
-		TASK_INIT(&sc->task, 0, g_vdisk_worker, sc);
-		sc->queue = taskqueue_create("vdisk", M_WAITOK,
-		    taskqueue_thread_enqueue, &sc->queue);
-		error = taskqueue_start_threads(&sc->queue, 1, PI_DISK,
-		    "g_vdisk %s", backing->name);
-	}
+	if (error == 0 && sc->image.format != VDISK_VHDF)
+		error = g_vdisk_create_worker(sc, backing->name);
 	g_topology_lock();
 	canwrite = sc->image.format == VDISK_VHDF ||
 	    ((backing->flags & G_PF_CANRESIZE) != 0 &&

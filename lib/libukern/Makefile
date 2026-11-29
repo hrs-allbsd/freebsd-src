@@ -8,7 +8,8 @@ SHLIBDIR?=	/lib
 MK_PROFILE=	no
 WARNS?=		2
 
-SRCS=		ukern_compat.c ukern_taskqueue.c
+.PATH: ${SRCTOP}/sys/libkern
+SRCS=		ukern_compat.c ukern_taskqueue.c gsb_crc32.c
 CFLAGS+=	-I${SRCTOP} -idirafter ${SRCTOP}/sys
 LIBADD=		pthread sbuf
 

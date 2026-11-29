@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
+#ifdef _KERNEL
 #include <sys/param.h>
 #include <sys/endian.h>
 #include <sys/malloc.h>
 #include <sys/systm.h>
+#else
+#include <ugeom_compat.h>
+#endif
 
 #include <geom/geom.h>
 

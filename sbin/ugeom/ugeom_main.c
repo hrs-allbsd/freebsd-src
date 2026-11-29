@@ -85,7 +85,7 @@ main(int argc, char **argv)
 	off_t length, offset;
 	unsigned long size;
 	bool geom, inspect, stream, writable;
-	int argind, ch, output;
+	int argind, ch, error, output;
 
 	argc = xo_parse_args(argc, argv);
 	if (argc < 0)
@@ -184,9 +184,16 @@ main(int argc, char **argv)
 	if (!stream && !geom)
 		writable = ugeom_class_writable(command, argv[0]);
 	open_session(path, writable, size);
-	if (stream)
-		return (ugeom_cli_stream(argc, argv, writable, inspect,
-		    offset, length, output, writable ? input_path : output_path));
+	if (stream) {
+		error = ugeom_cli_stream(argc, argv, writable, inspect, offset,
+		    length, output, writable ? input_path : output_path);
+		if (error == 0) {
+			error = ugeom_close();
+			if (error != 0)
+				errc(1, error, "close GEOM session");
+		}
+		return (error);
+	}
 
 	/*
 	 * Reuse the slots consumed by the class name and session options

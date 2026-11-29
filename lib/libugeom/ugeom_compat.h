@@ -5,6 +5,7 @@
 #define	_UGEOM_COMPAT_H_
 
 #include "ukern_compat.h"
+#include "ukern_taskqueue.h"
 
 #include <sys/sys/bio.h>
 
@@ -37,6 +38,6 @@ int	ugeom_topology_sleep(const void *, int);
 bool	ugeom_stopping(void);
 bool	ugeom_is_worker(void);
 int	ugeom_start_modules(bool);
-void	ugeom_stop_modules(void);
+int	ugeom_stop_modules(void);
 
 #endif

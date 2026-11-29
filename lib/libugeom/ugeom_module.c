@@ -29,7 +29,7 @@ static bool starting;
 static char module_error[512];
 
 int ugeom_start_modules(bool);
-void ugeom_stop_modules(void);
+int ugeom_stop_modules(void);
 
 static int
 module_file(const struct dirent *entry)
@@ -168,15 +168,21 @@ ugeom_start_modules(bool writable)
 	return (0);
 }
 
-void
+int
 ugeom_stop_modules(void)
 {
 	struct loaded_module *entry;
+	int error, result;
 
+	error = 0;
 	/* Registered class and scheme definitions stay mapped until exit. */
 	TAILQ_FOREACH_REVERSE(entry, &modules, module_list, link) {
-		if (entry->active &&
-		    (entry->module->flags & UGEOM_MODULE_UNLOAD) != 0)
-			(void)entry->module->modevent(MOD_UNLOAD);
+		if (!entry->active ||
+		    (entry->module->flags & UGEOM_MODULE_UNLOAD) == 0)
+			continue;
+		result = entry->module->modevent(MOD_UNLOAD);
+		if (error == 0)
+			error = result;
 	}
+	return (error);
 }

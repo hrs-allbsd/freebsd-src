@@ -593,8 +593,10 @@ g_ctl_req(void *arg, int flag __unused)
 	}
 	may_configure = (fflag & FWRITE) != 0;
 #ifndef _KERNEL
-	/* NOP create changes the in-memory topology only. */
-	if (strcmp(mp->name, "NOP") == 0 && strcmp(verb, "create") == 0)
+	/* Allow these topology changes in a read-only session. */
+	if ((strcmp(mp->name, "NOP") == 0 && strcmp(verb, "create") == 0) ||
+	    (strcmp(mp->name, "VDISK") == 0 &&
+	    (strcmp(verb, "attach") == 0 || strcmp(verb, "detach") == 0)))
 		may_configure = true;
 #endif
 	if (strcmp(verb, "getxml") == 0) {

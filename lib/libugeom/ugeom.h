@@ -22,6 +22,7 @@ bool	ugeom_active(void);
 int	ugeom_issue(struct gctl_req *);
 char	*ugeom_getxml(void);
 int	ugeom_info(const char *, off_t *, unsigned int *);
+int	ugeom_can_write(const char *);
 int	ugeom_read(const char *, off_t, void *, size_t);
 int	ugeom_write(const char *, off_t, const void *, size_t);
 

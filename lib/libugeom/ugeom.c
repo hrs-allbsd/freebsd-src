@@ -150,10 +150,18 @@ static struct g_class root_class = {
 	.access = ugeom_access,
 };
 
+static void
+client_orphan(struct g_consumer *cp)
+{
+
+	/* A synchronous request still owns the access and attachment. */
+	cp->flags |= G_CF_ORPHAN;
+}
+
 static struct g_class client_class = {
 	.name = "UGEOM_CLIENT",
 	.version = G_VERSION,
-	.orphan = g_std_spoiled,
+	.orphan = client_orphan,
 };
 
 static void
@@ -349,15 +357,18 @@ ugeom_io_wakeup(void)
 int
 ugeom_close(void)
 {
-	int error, flush_error;
+	int error, detach_error, flush_error;
 	size_t i;
 
 	if (!ugeom_active())
 		return (0);
 	error = g_waitfor_event(stop_taste, NULL, M_WAITOK, NULL);
-	ugeom_stop_modules();
+	detach_error = ugeom_stop_modules();
 	if (error == 0)
-		error = g_waitfor_event(detach_root, NULL, M_WAITOK, NULL);
+		error = detach_error;
+	detach_error = g_waitfor_event(detach_root, NULL, M_WAITOK, NULL);
+	if (error == 0)
+		error = detach_error;
 	atomic_store(&stopping, true);
 	ugeom_event_wakeup();
 	ugeom_io_wakeup();
@@ -470,8 +481,8 @@ ugeom_issue(struct gctl_req *req)
 struct provider_request {
 	const char *name;
 	off_t offset;
-	void *data;
 	size_t length;
+	struct g_consumer *consumer;
 	off_t mediasize;
 	unsigned int sectorsize;
 	bool write;
@@ -528,15 +539,12 @@ ugeom_info(const char *provider, off_t *mediasize, unsigned int *sectorsize)
 }
 
 static void
-provider_io(void *arg, int flag)
+provider_open(void *arg, int flag)
 {
 	struct provider_request *req = arg;
 	struct g_provider *pp;
 	struct g_consumer *cp;
 	struct g_geom *gp;
-	char *data, *buf;
-	size_t count;
-	int dr, dw;
 
 	pp = lookup_provider(req, flag);
 	if (pp == NULL)
@@ -549,37 +557,33 @@ provider_io(void *arg, int flag)
 		req->error = EINVAL;
 		return;
 	}
-	dr = req->write ? 0 : 1;
-	dw = req->write ? 1 : 0;
 	gp = g_new_geom(&client_class, "io");
 	cp = g_new_consumer(gp);
 	req->error = g_attach(cp, pp);
 	if (req->error == 0) {
-		req->error = g_access(cp, dr, dw, 0);
+		req->error = g_access(cp, !req->write, req->write, 0);
 		if (req->error == 0) {
-			g_topology_unlock();
-			data = req->data;
-			for (size_t pos = 0; pos < req->length; pos += count) {
-				count = MIN(req->length - pos, maxphys);
-				if (req->write) {
-					req->error = g_write_data(cp,
-					    req->offset + pos, data + pos, count);
-				} else {
-					buf = g_read_data(cp, req->offset + pos,
-					    count, &req->error);
-					if (buf != NULL) {
-						memcpy(data + pos, buf, count);
-						free(buf);
-					}
-				}
-				if (req->error != 0)
-					break;
-			}
-			g_topology_lock();
-			g_access(cp, -dr, -dw, 0);
+			req->consumer = cp;
+			return;
 		}
 		g_detach(cp);
 	}
+	g_destroy_consumer(cp);
+	g_destroy_geom(gp);
+}
+
+static void
+provider_close(void *arg, int flag)
+{
+	struct provider_request *req = arg;
+	struct g_consumer *cp;
+	struct g_geom *gp;
+
+	assert(flag != EV_CANCEL);
+	cp = req->consumer;
+	gp = cp->geom;
+	g_access(cp, -!req->write, -req->write, 0);
+	g_detach(cp);
 	g_destroy_consumer(cp);
 	g_destroy_geom(gp);
 }
@@ -591,36 +595,66 @@ ugeom_provider_io(const char *provider, off_t offset, void *data, size_t length,
 	struct provider_request req = {
 		.name = provider,
 		.offset = offset,
-		.data = data,
 		.length = length,
 		.write = write,
 	};
-	int error;
+	char *buf;
+	size_t count;
+	int error, close_error;
 
 	if (!ugeom_active())
 		return (ENXIO);
-	if (provider == NULL || data == NULL || length == 0)
+	if (provider == NULL || (data == NULL && length != 0))
 		return (EINVAL);
 	if (write && !disk.writable)
 		return (EROFS);
-	error = g_waitfor_event(provider_io, &req, M_WAITOK, NULL);
+	error = g_waitfor_event(provider_open, &req, M_WAITOK, NULL);
+	if (error != 0 || req.error != 0)
+		return (error != 0 ? error : req.error);
+
+	/* BIO_RESIZE completes on the event thread. */
+	for (size_t pos = 0; pos < length; pos += count) {
+		count = MIN(length - pos, maxphys);
+		if (write)
+			error = g_write_data(req.consumer, offset + pos,
+			    (char *)data + pos, count);
+		else {
+			buf = g_read_data(req.consumer, offset + pos, count,
+			    &error);
+			if (buf != NULL) {
+				memcpy((char *)data + pos, buf, count);
+				free(buf);
+			}
+		}
+		if (error != 0)
+			break;
+	}
+	close_error = g_waitfor_event(provider_close, &req, M_WAITOK, NULL);
 	if (error == 0)
-		error = req.error;
+		error = close_error;
 	g_waitidle(NULL);
-	if (error == 0 && write)
+	if (error == 0 && write && length != 0)
 		error = ugeom_flush(false);
 	return (error);
 }
 
 int
+ugeom_can_write(const char *provider)
+{
+
+	return (ugeom_provider_io(provider, 0, NULL, 0, true));
+}
+
+int
 ugeom_read(const char *provider, off_t offset, void *data, size_t length)
 {
-	return (ugeom_provider_io(provider, offset, data, length, false));
+	return (length == 0 ? EINVAL :
+	    ugeom_provider_io(provider, offset, data, length, false));
 }
 
 int
 ugeom_write(const char *provider, off_t offset, const void *data, size_t length)
 {
-	return (ugeom_provider_io(provider, offset, __DECONST(void *, data),
-	    length, true));
+	return (length == 0 ? EINVAL : ugeom_provider_io(provider, offset,
+	    __DECONST(void *, data), length, true));
 }

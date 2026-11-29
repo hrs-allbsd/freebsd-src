@@ -131,6 +131,18 @@ For example,
 .Cm nop Fl d Ar 50 Fl q Ar 100 Fl x Ar 100
 delays each read and write by 50 milliseconds before forwarding it.
 The layer disappears when the command exits.
+.It Cm vdisk Op Fl p Ar provider
+Attach the current provider as a virtual disk and continue from its
+exported provider.
+The backing provider must have 512-byte sectors.
+The supported formats and write restrictions are described in
+.Xr gvdisk 8 .
+Writing with
+.Fl w
+to a growing format requires a writable backing provider that supports
+growth, such as a regular file exposed directly as
+.Pa disk0 .
+The virtual disk keeps its advertised capacity when the file grows.
 .It Cm inspect Op Fl -libxo Ar options
 Display the final provider's name, media size, and sector size on
 standard output.
@@ -214,6 +226,12 @@ Display the name and sizes of the temporary NOP provider.
 .Bd -literal -offset indent
 ugeom stream disk.img disk0p1 uzip nop inspect
 ugeom stream disk.img disk0p1 uzip nop inspect --libxo json,pretty
+.Ed
+.Pp
+Inspect a VHDX image and write aligned data to the virtual disk.
+.Bd -literal -offset indent
+ugeom stream disk.vhdx disk0 vdisk inspect
+ugeom stream disk.vhdx -w -i payload.bin -O 25165824 disk0 vdisk
 .Ed
 .Sh SEE ALSO
 .Xr libxo 3 ,

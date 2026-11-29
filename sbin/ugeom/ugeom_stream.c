@@ -21,6 +21,7 @@
 #include <libxo/xo.h>
 
 #include <geom/nop/g_nop.h>
+#include <geom/vdisk/g_vdisk.h>
 
 #include "core/geom.h"
 #include "misc/subr.h"
@@ -206,6 +207,27 @@ stack_nop(const char *parent, int argc, char **argv)
 	return (name);
 }
 
+static char *
+stack_vdisk(const char *parent, int argc, char **argv)
+{
+	struct gctl_req *req;
+	const char *message;
+	uint32_t version = G_VDISK_VERSION;
+	int nargs = 1;
+
+	req = gctl_get_handle();
+	gctl_ro_param(req, "class", -1, G_VDISK_CLASS_NAME);
+	gctl_ro_param(req, "verb", -1, "attach");
+	gctl_ro_param(req, "version", sizeof(version), &version);
+	gctl_ro_param(req, "nargs", sizeof(nargs), &nargs);
+	gctl_ro_param(req, "arg0", -1, parent);
+	message = gctl_issue(req);
+	if (message != NULL)
+		errx(1, "attach VDISK on %s: %s", parent, message);
+	gctl_free(req);
+	return (select_child(parent, argc, argv));
+}
+
 static size_t
 read_input(int fd, const char *source, void *buf, size_t count)
 {
@@ -299,6 +321,8 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		optind = optreset = 1;
 		if (strcasecmp(step, "nop") == 0)
 			next = stack_nop(current, argc, argv);
+		else if (strcasecmp(step, "vdisk") == 0)
+			next = stack_vdisk(current, argc, argv);
 		else
 			next = select_child(current, argc, argv);
 		free(current);
@@ -344,6 +368,9 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 	if (buffer == NULL)
 		err(1, "malloc");
 	if (writing) {
+		error = ugeom_can_write(current);
+		if (error != 0)
+			errc(1, error, "%s", current);
 		target = path != NULL ? path : "standard input";
 		fd = path != NULL ? open_input(path) : STDIN_FILENO;
 	} else {
