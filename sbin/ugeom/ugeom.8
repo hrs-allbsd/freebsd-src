@@ -231,10 +231,18 @@ For example,
 .Cm nop Fl d Ar 50 Fl q Ar 100 Fl x Ar 100
 delays each read and write by 50 milliseconds before forwarding it.
 The layer disappears when the command exits.
-.It Cm vdisk Op Fl p Ar provider
+.It Cm vdisk Op Fl S Ar sectorsize Op Fl p Ar provider
 Attach the current provider as a virtual disk and continue from its
 exported provider.
 The backing provider must have 512-byte sectors.
+For QCOW and QCOW2,
+.Fl S
+selects the exported logical sector size, either 512 (the default) or
+4096 bytes.
+Specify
+.Cm vdisk Fl S Ar 4096
+to open a QCOW or QCOW2 image containing partitions created with 4 KiB
+logical sectors.
 The supported formats and write restrictions are described in
 .Xr gvdisk 8 .
 Writing with

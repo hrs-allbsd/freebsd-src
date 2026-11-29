@@ -178,6 +178,47 @@ create_qcow_body()
 	done
 }
 
+atf_test_case qcow_4kn
+qcow_4kn_head()
+{
+	atf_set descr "Attach QCOW and QCOW2 with 4 KiB logical sectors"
+	atf_set require.user unprivileged
+	atf_set require.progs "$(atf_config_get mkimg_prog mkimg) truncate"
+}
+qcow_4kn_body()
+{
+	local format mkimg
+
+	ugeom_setup
+	mkimg=$(atf_config_get mkimg_prog mkimg)
+	printf 'QCOW 4 KiB sector payload\n' > payload
+	atf_check truncate -s 4096 payload
+	for format in qcow qcow2; do
+		atf_check "$mkimg" -f "$format" -S 4096 -s gpt \
+		    -p freebsd-ufs:=payload -c 32M -o "$format.img"
+		atf_check -o match:'^Sectorsize: 512$' "$ugeom" stream \
+		    "$format.img" disk0 vdisk inspect
+		atf_check -o match:'^Sectorsize: 4096$' "$ugeom" stream \
+		    "$format.img" disk0 vdisk -S 4096 inspect
+		atf_check -o file:payload "$ugeom" stream "$format.img" \
+		    -n 4096 disk0 vdisk -S 4096 -p "disk0.$format" part
+		atf_check "$ugeom" stream "$format.img" -w -i payload \
+		    -O 25165824 -n 4096 disk0 vdisk -S 4096
+		atf_check -o file:payload "$ugeom" stream "$format.img" \
+		    -O 25165824 -n 4096 disk0 vdisk -S 4096
+		atf_check -s not-exit:0 -e match:'must be sector-aligned' \
+		    "$ugeom" stream "$format.img" -O 512 -n 4096 \
+		    disk0 vdisk -S 4096
+		atf_check "$ugeom" vdisk partial create -f "$format" -s 8704
+		atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
+		    "$ugeom" stream partial disk0 vdisk -S 4096 inspect
+		atf_check rm partial
+	done
+	atf_check "$ugeom" vdisk disk.vhd create -f vhdf -s 8M
+	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image' \
+	    "$ugeom" stream disk.vhd disk0 vdisk -S 4096 inspect
+}
+
 atf_test_case create_vhdx
 create_vhdx_head()
 {
@@ -310,6 +351,7 @@ atf_init_test_cases()
 	atf_add_test_case create_vhdf
 	atf_add_test_case create_vhd
 	atf_add_test_case create_qcow
+	atf_add_test_case qcow_4kn
 	atf_add_test_case create_vhdx
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk

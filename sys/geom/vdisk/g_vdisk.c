@@ -515,7 +515,7 @@ enum g_vdisk_access_mode {
 
 static int
 g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
-    enum g_vdisk_access_mode mode)
+    enum g_vdisk_access_mode mode, u_int sectorsize)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
@@ -551,6 +551,15 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	sc->image.consumer = cp;
 	sc->image.backing_size = mediasize;
 	error = g_vdisk_image_open(&sc->image);
+	if (error == 0 && sectorsize != 0) {
+		if (sc->image.format != VDISK_QCOW &&
+		    sc->image.format != VDISK_QCOW2)
+			error = EOPNOTSUPP;
+		else if (sc->image.size % sectorsize != 0)
+			error = EINVAL;
+		else
+			sc->image.sectorsize = sectorsize;
+	}
 	if (error == 0 && sc->image.format != VDISK_VHDF)
 		error = g_vdisk_create_worker(sc, backing->name);
 	g_topology_lock();
@@ -677,16 +686,17 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 	struct g_provider *pp;
 	const int *nargs, *writable;
 	const char *format;
-	const intmax_t *size;
+	const intmax_t *size, *sectorsize;
 	const uint32_t *version;
 	enum g_vdisk_access_mode mode;
 	uint64_t backing_size;
 	enum vdisk_format create_format;
-	int error;
+	int error, len;
 
 	g_topology_assert();
 	version = gctl_get_paraml(req, "version", sizeof(*version));
 	if (version == NULL || (*version != G_VDISK_VERSION &&
+	    *version != G_VDISK_VERSION_AUTO &&
 	    *version != G_VDISK_VERSION_WRITEOPT &&
 	    *version != G_VDISK_VERSION_READONLY)) {
 		gctl_error(req, "Userland and kernel VDISK versions differ.");
@@ -699,7 +709,7 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 	}
 	if (strcmp(verb, "attach") == 0) {
 		mode = VDISK_ACCESS_READONLY;
-		if (*version == G_VDISK_VERSION)
+		if (*version >= G_VDISK_VERSION_AUTO)
 			mode = VDISK_ACCESS_AUTO;
 		else if (*version == G_VDISK_VERSION_WRITEOPT) {
 			writable = gctl_get_paraml(req, "writable",
@@ -709,10 +719,18 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 			if (*writable != 0)
 				mode = VDISK_ACCESS_WRITE;
 		}
+		sectorsize = gctl_get_param(req, "sectorsize", &len);
+		if (sectorsize != NULL && (*version < G_VDISK_VERSION ||
+		    len != sizeof(*sectorsize) ||
+		    (*sectorsize != 512 && *sectorsize != 4096))) {
+			gctl_error(req, "Specify a logical sector size of 512 or 4096.");
+			return;
+		}
 		pp = gctl_get_provider(req, "arg0");
 		if (pp == NULL)
 			return;
-		error = g_vdisk_attach(mp, pp, mode);
+		error = g_vdisk_attach(mp, pp, mode,
+		    sectorsize != NULL ? *sectorsize : 0);
 		if (error != 0)
 			gctl_error(req, "Cannot attach virtual disk image (error %d).",
 			    error);

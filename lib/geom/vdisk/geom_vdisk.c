@@ -15,7 +15,10 @@ uint32_t PUBSYM(lib_version) = G_LIB_VERSION;
 uint32_t PUBSYM(version) = G_VDISK_VERSION;
 
 struct g_command PUBSYM(class_commands)[] = {
-	{ "attach", G_FLAG_LOADKLD, NULL, G_NULL_OPTS, "provider" },
+	{ "attach", G_FLAG_LOADKLD, NULL, {
+		{ 'S', "sectorsize", G_VAL_OPTIONAL, G_TYPE_NUMBER },
+		G_OPT_SENTINEL
+	    }, "[-S sectorsize] provider" },
 	{ "create", G_FLAG_LOADKLD | G_FLAG_WRITE, NULL, {
 		{ 'f', "format", NULL, G_TYPE_STRING },
 		{ 's', "size", NULL, G_TYPE_NUMBER },

@@ -37,6 +37,7 @@
 extern struct g_command gnop_class_commands[];
 
 static const char child_options[] = "+p:";
+static const char vdisk_options[] = "+p:S:";
 
 static void
 nop_optstring(char *optstring)
@@ -74,7 +75,8 @@ ugeom_stream_inspect(int argc, char **argv)
 			break;
 		}
 		options = strcasecmp(argv[0], "nop") == 0 ?
-		    nop_options : child_options;
+		    nop_options : strcasecmp(argv[0], "vdisk") == 0 ?
+		    vdisk_options : child_options;
 		optind = optreset = 1;
 		while ((ch = getopt(argc, argv, options)) != -1 && ch != '?')
 			continue;
@@ -94,24 +96,16 @@ provider_name(const char *name)
 }
 
 static char *
-select_child(const char *parent, int argc, char **argv)
+find_child(const char *parent, const char *class_name, const char *child)
 {
 	struct gmesh mesh;
 	struct gclass *class;
 	struct ggeom *geom;
 	struct gconsumer *consumer;
 	struct gprovider *provider;
-	const char *class_name, *child, *match;
+	const char *match;
 	char *name, *xml;
-	int ch, error;
-
-	class_name = argv[0];
-	child = NULL;
-	while ((ch = getopt(argc, argv, child_options)) != -1) {
-		if (ch != 'p' || child != NULL || optarg[0] == '\0')
-			errx(1, "usage: %s [-p provider]", class_name);
-		child = provider_name(optarg);
-	}
+	int error;
 
 	xml = ugeom_getxml();
 	if (xml == NULL)
@@ -154,6 +148,21 @@ select_child(const char *parent, int argc, char **argv)
 	if (name == NULL)
 		err(1, "strdup");
 	return (name);
+}
+
+static char *
+select_child(const char *parent, int argc, char **argv)
+{
+	const char *child;
+	int ch;
+
+	child = NULL;
+	while ((ch = getopt(argc, argv, child_options)) != -1) {
+		if (ch != 'p' || child != NULL || optarg[0] == '\0')
+			errx(1, "usage: %s [-p provider]", argv[0]);
+		child = provider_name(optarg);
+	}
+	return (find_child(parent, argv[0], child));
 }
 
 static char *
@@ -214,9 +223,31 @@ static char *
 stack_vdisk(const char *parent, int argc, char **argv)
 {
 	struct gctl_req *req;
-	const char *message;
+	const char *child, *message;
+	int64_t number;
+	intmax_t sectorsize;
 	uint32_t version = G_VDISK_VERSION;
-	int nargs = 1;
+	int ch, nargs = 1;
+
+	child = NULL;
+	sectorsize = 0;
+	while ((ch = getopt(argc, argv, vdisk_options)) != -1) {
+		switch (ch) {
+		case 'p':
+			if (child != NULL || optarg[0] == '\0')
+				errx(1, "specify one VDISK child provider");
+			child = provider_name(optarg);
+			break;
+		case 'S':
+			if (sectorsize != 0 || expand_number(optarg, &number) == -1 ||
+			    (number != 512 && number != 4096))
+				errx(1, "specify one VDISK sector size of 512 or 4096");
+			sectorsize = number;
+			break;
+		default:
+			errx(1, "usage: vdisk [-S sectorsize] [-p provider]");
+		}
+	}
 
 	req = gctl_get_handle();
 	gctl_ro_param(req, "class", -1, G_VDISK_CLASS_NAME);
@@ -224,11 +255,13 @@ stack_vdisk(const char *parent, int argc, char **argv)
 	gctl_ro_param(req, "version", sizeof(version), &version);
 	gctl_ro_param(req, "nargs", sizeof(nargs), &nargs);
 	gctl_ro_param(req, "arg0", -1, parent);
+	if (sectorsize != 0)
+		gctl_ro_param(req, "sectorsize", sizeof(sectorsize), &sectorsize);
 	message = gctl_issue(req);
 	if (message != NULL)
 		errx(1, "attach VDISK on %s: %s", parent, message);
 	gctl_free(req);
-	return (select_child(parent, argc, argv));
+	return (find_child(parent, argv[0], child));
 }
 
 static size_t
