@@ -221,6 +221,49 @@ create_vhd_metadata_body()
 	atf_check test ! -e invalid
 }
 
+atf_test_case create_vhd_reproducible
+create_vhd_reproducible_head()
+{
+	atf_set descr "Create byte-identical fixed and dynamic VHD images in test mode"
+	atf_set require.user unprivileged
+}
+create_vhd_reproducible_body()
+{
+	local format id
+
+	ugeom_setup
+	id=01234567-89ab-4cde-8123-456789abcdef
+	for format in vhdf vhd; do
+		atf_check "$ugeom" vdisk "one.$format" create -f "$format" -s 8M -y
+		atf_check "$ugeom" vdisk "two.$format" create -f "$format" -s 8M -y
+		atf_check cmp "one.$format" "two.$format"
+		atf_check -o match:'^Mediasize: 8388608$' "$ugeom" stream \
+		    "one.$format" disk0 vdisk inspect
+		atf_check -o save:footer tail -c 512 "one.$format"
+		atf_check -o inline:01234567 hexdump -v -s 24 -n 4 \
+		    -e '1/1 "%02x"' footer
+		atf_check -o inline:00000000000040008000000000000001 \
+		    hexdump -v -s 68 -n 16 -e '1/1 "%02x"' footer
+		if [ "$format" = vhd ]; then
+			atf_check -o file:footer dd if=one.vhd bs=512 count=1 status=none
+		fi
+
+		atf_check "$ugeom" vdisk "time.$format" create -f "$format" -s 8M \
+		    -y -t 946684801
+		atf_check -o save:footer tail -c 512 "time.$format"
+		atf_check -o inline:00000001 hexdump -v -s 24 -n 4 \
+		    -e '1/1 "%02x"' footer
+		atf_check -o inline:00000000000040008000000000000001 \
+		    hexdump -v -s 68 -n 16 -e '1/1 "%02x"' footer
+		atf_check "$ugeom" vdisk "id.$format" create -f "$format" -s 8M -y -U "$id"
+		atf_check -o save:footer tail -c 512 "id.$format"
+		atf_check -o inline:01234567 hexdump -v -s 24 -n 4 \
+		    -e '1/1 "%02x"' footer
+		atf_check -o inline:0123456789ab4cde8123456789abcdef \
+		    hexdump -v -s 68 -n 16 -e '1/1 "%02x"' footer
+	done
+}
+
 atf_test_case create_qcow
 create_qcow_head()
 {
@@ -447,8 +490,8 @@ create_vhdx_reproducible_body()
 	atf_check "$ugeom" vdisk one.vhdx create -f vhdx -s 8M -y
 	atf_check "$ugeom" vdisk two.vhdx create -f vhdx -s 8M
 	atf_check -s exit:1 -o ignore cmp one.vhdx two.vhdx
-	atf_check -s not-exit:0 -e match:'test mode requires VHDX or VMDK creation' \
-	    "$ugeom" vdisk invalid create -f vhd -s 8M -y
+	atf_check -s not-exit:0 -e match:'test mode requires VHD, VHDX, or VMDK creation' \
+	    "$ugeom" vdisk invalid create -f qcow2 -s 8M -y
 	atf_check test ! -e invalid
 }
 
@@ -738,6 +781,7 @@ atf_init_test_cases()
 	atf_add_test_case create_vhd
 	atf_add_test_case vhd_zero_write
 	atf_add_test_case create_vhd_metadata
+	atf_add_test_case create_vhd_reproducible
 	atf_add_test_case create_qcow
 	atf_add_test_case qcow_zero_write
 	atf_add_test_case qcow_4kn

@@ -83,11 +83,21 @@ g_vdisk_create_has_chs(enum vdisk_format format)
 	    format == VDISK_VMDK);
 }
 
-static inline bool
-g_vdisk_create_has_testmode(enum vdisk_format format)
+static inline uint32_t
+g_vdisk_create_testmode_version(enum vdisk_format format)
 {
 
-	return (format == VDISK_VHDX || format == VDISK_VMDK);
+	switch (format) {
+	case VDISK_VHDF:
+	case VDISK_VHD:
+		return (G_VDISK_VERSION_VHD_TESTMODE);
+	case VDISK_VHDX:
+		return (G_VDISK_VERSION_VHDX_TESTMODE);
+	case VDISK_VMDK:
+		return (G_VDISK_VERSION_VMDK_TESTMODE);
+	default:
+		return (0);
+	}
 }
 
 static inline bool

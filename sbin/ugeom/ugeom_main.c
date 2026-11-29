@@ -287,8 +287,8 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 		    "logical sector size");
 	if ((heads != 0 || track != 0) && !g_vdisk_create_has_chs(create_format))
 		errx(1, "CHS options require VHD or VMDK creation");
-	if (testmode != 0 && !g_vdisk_create_has_testmode(create_format))
-		errx(1, "test mode requires VHDX or VMDK creation");
+	if (testmode != 0 && g_vdisk_create_testmode_version(create_format) == 0)
+		errx(1, "test mode requires VHD, VHDX, or VMDK creation");
 	error = create_vdisk_image(path, format, size,
 	    g_vdisk_create_size(size, create_format, logical != 0 ? logical : 512),
 	    logical, physical, heads, track, timestamp, uuid, testmode);

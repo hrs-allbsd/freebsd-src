@@ -101,6 +101,12 @@ The
 .Fl U Ar uuid
 option sets the VHD identifier to a non-zero UUID.
 By default, the current time and a generated UUID are used.
+For reproducible tests,
+.Fl y
+uses a fixed timestamp and UUID for either omitted option.
+The test defaults are 0x01234567 seconds since the VHD epoch
+and UUID
+.Li 00000000-0000-4000-8000-000000000001 .
 .Pp
 For fixed or dynamic VHD and monolithic sparse VMDK images,
 .Fl H Ar heads

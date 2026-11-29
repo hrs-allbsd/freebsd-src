@@ -63,7 +63,7 @@ vhd_create_bat(struct g_consumer *cp, uint64_t size)
 int
 g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic,
     unsigned int heads, unsigned int sectors, const intmax_t *timestamp,
-    const struct uuid *uuid)
+    const struct uuid *uuid, bool testmode)
 {
 	struct vhd_geom geom;
 	uint8_t footer[VHD_SECTOR_SIZE], id[16];
@@ -76,12 +76,18 @@ g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic,
 	if (uuid != NULL) {
 		be_uuid_enc(id, uuid);
 	} else {
-		arc4random_buf(id, sizeof(id));
+		if (testmode) {
+			memset(id, 0, sizeof(id));
+			id[15] = 1;
+		} else
+			arc4random_buf(id, sizeof(id));
 		id[6] = (id[6] & 0x0f) | 0x40;
 		id[8] = (id[8] & 0x3f) | 0x80;
 	}
 	if (timestamp != NULL)
 		now = *timestamp;
+	else if (testmode)
+		now = VHD_EPOCH + 0x01234567;
 	else
 #ifdef _KERNEL
 		now = time_second;
