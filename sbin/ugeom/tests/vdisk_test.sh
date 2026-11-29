@@ -645,6 +645,35 @@ export_vmdks_body()
 	    "$ugeom" stream image -f vmdks disk0 inspect
 }
 
+atf_test_case export_vmdks_chs
+export_vmdks_chs_head()
+{
+	atf_set descr "Store the CHS geometry of the selected VMDK export range"
+	atf_set require.user unprivileged
+}
+export_vmdks_chs_body()
+{
+	ugeom_setup
+	atf_check truncate -s 8M image
+	printf 'exported range\n' > payload
+	atf_check dd if=payload of=image bs=512 seek=1 conv=notrunc status=none
+	atf_check -o save:expected dd if=image bs=512 skip=1 count=8192 status=none
+	atf_check "$ugeom" stream image -f vmdks -H 8 -T 32 -O 512 \
+	    -n 4194304 -o disk.vmdk disk0
+	atf_check -o save:desc dd if=disk.vmdk bs=512 skip=1 count=1 status=none
+	atf_check -o ignore grep -aFx 'ddb.geometry.cylinders = "32"' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.heads = "8"' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.sectors = "32"' desc
+	atf_check -o file:expected "$ugeom" stream disk.vmdk disk0 vdisk
+
+	atf_check -o save:partial.vmdk "$ugeom" stream image -f vmdks \
+	    -T 32 -O 512 -n 4194304 disk0
+	atf_check -o save:desc dd if=partial.vmdk bs=512 skip=1 count=1 status=none
+	atf_check -o ignore grep -aFx 'ddb.geometry.cylinders = "16"' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.heads = "16"' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.sectors = "32"' desc
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
@@ -664,4 +693,5 @@ atf_init_test_cases()
 	atf_add_test_case vmdk_zero_write
 	atf_add_test_case create_container_chs
 	atf_add_test_case export_vmdks
+	atf_add_test_case export_vmdks_chs
 }

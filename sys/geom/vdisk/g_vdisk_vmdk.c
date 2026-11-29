@@ -63,10 +63,10 @@ g_vdisk_create_vmdk(struct g_consumer *cp, uint64_t size, unsigned int heads,
 	sectors = size / VMDK_SECTOR_SIZE;
 	layout = vmdk_create_layout(size);
 	if (heads == 0)
-		heads = 16;
+		heads = VMDK_CHS_HEADS;
 	if (track == 0)
-		track = 63;
-	cylinders = MAX(1, MIN(sectors / (heads * track), 16383));
+		track = VMDK_CHS_TRACK;
+	cylinders = vmdk_chs_cylinders(sectors, heads, track);
 	length = snprintf(descriptor, sizeof(descriptor), vmdk_desc_fmt,
 	    1, arc4random(), "monolithicSparse", (uintmax_t)sectors, "",
 	    cylinders, heads, track, "");

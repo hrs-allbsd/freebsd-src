@@ -401,7 +401,7 @@ write_vmdk_output(void *arg, const void *buf, size_t len)
 int
 ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
     off_t offset, off_t length, int fd, const char *path, bool vmdks,
-    bool pad)
+    bool pad, const struct ugeom_open_options *options)
 {
 	struct ugeom_provider_info info;
 	char *current, *next;
@@ -485,15 +485,20 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 			.write = write_vmdk_output,
 		};
 
+		unsigned int cylinders, heads, track;
+
 		if (sectorsize != VMDK_SECTOR_SIZE || remaining == 0 ||
 		    remaining > G_VDISK_CREATE_MAX_SIZE)
 			errx(1, "vmdks requires 512-byte sectors and a nonempty "
 			    "range of at most 2040 GiB");
+		heads = options->fwheads != 0 ? options->fwheads : VMDK_CHS_HEADS;
+		track = options->fwsectors != 0 ? options->fwsectors : VMDK_CHS_TRACK;
+		cylinders = vmdk_chs_cylinders(remaining / VMDK_SECTOR_SIZE,
+		    heads, track);
 		export.fd = path != NULL ? open_output(path) : fd;
 		error = vmdk_stream_encode(&io, remaining,
 		    VMDK_STREAM_GRAIN_SIZE / VMDK_SECTOR_SIZE,
-		    (unsigned int)MAX(1, MIN(remaining / VMDK_SECTOR_SIZE /
-		    (16 * 63), 16383)), 16, 63, false);
+		    cylinders, heads, track, false);
 		if (error != 0)
 			errc(1, error, "export %s to %s", current, export.target);
 		if (close(export.fd) < 0)

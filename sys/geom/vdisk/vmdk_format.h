@@ -81,6 +81,21 @@ static const char vmdk_desc_fmt[] =
 
 #define	VMDK_CREATE_GRAIN	(65536 / VMDK_SECTOR_SIZE)
 #define	VMDK_GT_SECTORS		(VMDK_NGTES * 4 / VMDK_SECTOR_SIZE)
+#define	VMDK_CHS_HEADS		16
+#define	VMDK_CHS_TRACK		63
+
+static inline unsigned int
+vmdk_chs_cylinders(uint64_t sectors, unsigned int heads, unsigned int track)
+{
+	uint64_t cylinders;
+
+	cylinders = sectors / (heads * track);
+	if (cylinders == 0)
+		return (1);
+	if (cylinders > 16383)
+		return (16383);
+	return (cylinders);
+}
 
 struct vmdk_layout {
 	uint64_t	gd;

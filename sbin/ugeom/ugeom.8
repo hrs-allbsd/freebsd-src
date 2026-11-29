@@ -262,6 +262,14 @@ With
 encode the selected provider range as a stream-optimized VMDK.
 The provider must have 512-byte sectors and the range must be nonempty
 and at most 2040 GiB.
+Use
+.Fl H
+and
+.Fl T
+to set the heads and sectors per track in the output descriptor.
+The defaults are 16 heads and 63 sectors per track.
+The cylinder count is calculated from the selected range and limited
+to 1 through 16383.
 The encoder compresses nonzero grains and omits all-zero grains.
 The output can be a file or a pipe.
 This option applies to reads and cannot be combined with

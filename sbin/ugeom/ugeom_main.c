@@ -439,7 +439,7 @@ main(int argc, char **argv)
 	if (stream) {
 		error = ugeom_cli_stream(argc, argv, writable, inspect, offset,
 		    length, output, writable ? input_path : output_path, vmdks,
-		    pad);
+		    pad, &options);
 		if (error == 0) {
 			error = ugeom_close();
 			if (error != 0)
