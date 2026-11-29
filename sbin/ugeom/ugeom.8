@@ -220,7 +220,9 @@ The virtual disk keeps its advertised capacity when the file grows.
 .It Cm inspect Op Fl -libxo Ar options
 Display the final provider's name, media size, and sector size on
 standard output.
-Both sizes are in bytes.
+When the provider reports stripe geometry, display its stripe size and
+stripe offset as well.
+These values are in bytes.
 This pseudo-class must be the final step.
 The command opens the backing provider read-only and exits without
 transferring provider data.

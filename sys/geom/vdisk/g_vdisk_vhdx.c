@@ -187,9 +187,10 @@ vhdx_metadata(struct vdisk_image *image, uint8_t *buf,
 {
 	const uint8_t *entry;
 	uint8_t value[8];
-	uint32_t block, logical, offset, length;
+	uint32_t block, logical, offset, length, physical;
 	uint16_t count;
 	uint64_t size;
+	bool sector_size;
 	int error;
 
 	error = g_vdisk_pread(image, metadata->offset, buf, VHDX_K64);
@@ -200,7 +201,7 @@ vhdx_metadata(struct vdisk_image *image, uint8_t *buf,
 	count = le16dec(buf + 10);
 	if (count > 2047)
 		return (EINVAL);
-	block = logical = 0;
+	block = logical = physical = 0;
 	size = 0;
 	for (uint16_t i = 0; i < count; i++) {
 		entry = buf + 32 + i * 32;
@@ -209,11 +210,11 @@ vhdx_metadata(struct vdisk_image *image, uint8_t *buf,
 		if (offset < VHDX_K64 ||
 		    !g_vdisk_range(offset, length, metadata->length))
 			return (EINVAL);
-		if (memcmp(entry, vhdx_parameters_id, 16) == 0 ||
-		    memcmp(entry, vhdx_size_id, 16) == 0 ||
-		    memcmp(entry, vhdx_logical_id, 16) == 0) {
-			if (length != (memcmp(entry, vhdx_logical_id, 16) == 0 ?
-			    4U : 8U))
+		sector_size = memcmp(entry, vhdx_logical_id, 16) == 0 ||
+		    memcmp(entry, vhdx_physical_id, 16) == 0;
+		if (sector_size || memcmp(entry, vhdx_parameters_id, 16) == 0 ||
+		    memcmp(entry, vhdx_size_id, 16) == 0) {
+			if (length != (sector_size ? 4U : 8U))
 				return (EINVAL);
 			error = g_vdisk_pread(image, metadata->offset + offset,
 			    value, length);
@@ -226,20 +227,23 @@ vhdx_metadata(struct vdisk_image *image, uint8_t *buf,
 				block = le32dec(value);
 			} else if (memcmp(entry, vhdx_size_id, 16) == 0)
 				size = le64dec(value);
-			else
+			else if (memcmp(entry, vhdx_logical_id, 16) == 0)
 				logical = le32dec(value);
+			else
+				physical = le32dec(value);
 		} else if (memcmp(entry, vhdx_disk_id, 16) != 0 &&
-		    memcmp(entry, vhdx_physical_id, 16) != 0 &&
 		    (le32dec(entry + 24) & VHDX_META_REQUIRED) != 0)
 			return (EOPNOTSUPP);
 	}
 	if ((logical != 512 && logical != 4096) ||
+	    (physical != 512 && physical != 4096) ||
 	    size == 0 || size > INT64_MAX || size % logical != 0 ||
 	    block < VHDX_M1 || block > 256 * VHDX_M1 || !powerof2(block))
 		return (EINVAL);
 	image->sectorsize = logical;
 	image->size = size;
 	image->u.vhdx.block_size = block;
+	image->u.vhdx.physical_sectorsize = physical;
 	image->u.vhdx.chunk_ratio = ((uint64_t)8 * VHDX_M1 * logical) / block;
 	return (0);
 }

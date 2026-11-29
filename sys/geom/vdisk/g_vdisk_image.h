@@ -35,6 +35,7 @@ struct vdisk_image {
 			uint64_t data_start;
 			uint32_t block_size;
 			uint32_t chunk_ratio;
+			uint32_t physical_sectorsize;
 			uint32_t log_length;
 			uint64_t log_offset;
 			uint64_t scratch_log_offset;

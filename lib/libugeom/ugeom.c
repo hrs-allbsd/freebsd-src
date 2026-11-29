@@ -497,8 +497,7 @@ struct provider_request {
 	off_t offset;
 	size_t length;
 	struct g_consumer *consumer;
-	off_t mediasize;
-	unsigned int sectorsize;
+	struct ugeom_provider_info info;
 	bool write;
 	int error;
 };
@@ -527,28 +526,46 @@ provider_info(void *arg, int flag)
 
 	pp = lookup_provider(req, flag);
 	if (pp != NULL) {
-		req->mediasize = pp->mediasize;
-		req->sectorsize = pp->sectorsize;
+		req->info.mediasize = pp->mediasize;
+		req->info.sectorsize = pp->sectorsize;
+		req->info.stripesize = pp->stripesize;
+		req->info.stripeoffset = pp->stripeoffset;
 	}
 }
 
 int
 ugeom_info(const char *provider, off_t *mediasize, unsigned int *sectorsize)
 {
+	struct ugeom_provider_info info;
+	int error;
+
+	if (!ugeom_active())
+		return (ENXIO);
+	if (mediasize == NULL || sectorsize == NULL)
+		return (EINVAL);
+	error = ugeom_get_provider_info(provider, &info);
+	if (error == 0) {
+		*mediasize = info.mediasize;
+		*sectorsize = info.sectorsize;
+	}
+	return (error);
+}
+
+int
+ugeom_get_provider_info(const char *provider, struct ugeom_provider_info *info)
+{
 	struct provider_request req = { .name = provider };
 	int error;
 
 	if (!ugeom_active())
 		return (ENXIO);
-	if (provider == NULL || mediasize == NULL || sectorsize == NULL)
+	if (provider == NULL || info == NULL)
 		return (EINVAL);
 	error = g_waitfor_event(provider_info, &req, M_WAITOK, NULL);
 	if (error == 0)
 		error = req.error;
-	if (error == 0) {
-		*mediasize = req.mediasize;
-		*sectorsize = req.sectorsize;
-	}
+	if (error == 0)
+		*info = req.info;
 	return (error);
 }
 

@@ -123,6 +123,8 @@ VMDK images marked unclean and stream-optimized VMDK images are read-only.
 To attach an image read-only, use a read-only backing provider.
 .Pp
 VHDX reports the logical sector size recorded in its metadata.
+It also exposes the virtual physical sector size as the stripe size,
+with a stripe offset of zero.
 The other formats expose 512-byte logical sectors.
 Unallocated ranges in standalone sparse images read as zeroes.
 Stream-optimized VMDK grains are decompressed on demand.

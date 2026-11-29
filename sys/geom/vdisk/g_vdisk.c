@@ -595,6 +595,8 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	if (sc->image.format == VDISK_VHDF) {
 		pp->stripesize = backing->stripesize;
 		pp->stripeoffset = backing->stripeoffset;
+	} else if (sc->image.format == VDISK_VHDX) {
+		pp->stripesize = sc->image.u.vhdx.physical_sectorsize;
 	}
 	g_error_provider(pp, 0);
 	return (0);

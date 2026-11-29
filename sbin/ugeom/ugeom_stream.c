@@ -329,6 +329,7 @@ int
 ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
     off_t offset, off_t length, int fd, const char *path, bool vmdks)
 {
+	struct ugeom_provider_info info;
 	char *current, *next;
 	const char *step, *target;
 	off_t mediasize, remaining;
@@ -359,9 +360,11 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		argv += optind;
 	}
 
-	error = ugeom_info(current, &mediasize, &sectorsize);
+	error = ugeom_get_provider_info(current, &info);
 	if (error != 0)
 		errc(1, error, "%s", current);
+	mediasize = info.mediasize;
+	sectorsize = info.sectorsize;
 	if (inspect) {
 		FILE *fp;
 
@@ -374,6 +377,10 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		    "{Lcw:Mediasize}{:mediasize/%jd}\n"
 		    "{Lcw:Sectorsize}{:sectorsize/%u}\n",
 		    current, (intmax_t)mediasize, sectorsize) < 0 ||
+		    ((info.stripesize != 0 || info.stripeoffset != 0) &&
+		    xo_emit("{Lcw:Stripesize}{:stripesize/%jd}\n"
+		    "{Lcw:Stripeoffset}{:stripeoffset/%jd}\n",
+		    (intmax_t)info.stripesize, (intmax_t)info.stripeoffset) < 0) ||
 		    xo_close_container("provider") < 0 || xo_finish() < 0)
 			errx(1, "write provider information to standard output");
 		xo_set_file(stdout);

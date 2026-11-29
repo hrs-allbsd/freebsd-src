@@ -208,6 +208,42 @@ create_vhdx_body()
 	atf_check -o file:initial "$ugeom" stream disk.vhdx disk0 vdisk inspect
 }
 
+atf_test_case vhdx_sector_geometry
+vhdx_sector_geometry_head()
+{
+	atf_set descr "Expose the logical and physical sector sizes of VHDX"
+	atf_set require.user unprivileged
+	atf_set require.progs "$(atf_config_get mkimg_prog mkimg) truncate"
+}
+vhdx_sector_geometry_body()
+{
+	local logical mkimg physical
+
+	ugeom_setup
+	mkimg=$(atf_config_get mkimg_prog mkimg)
+	printf 'VHDX sector geometry\n' > payload
+	atf_check truncate -s 4096 payload
+	for logical in 512 4096; do
+		for physical in 512 4096; do
+			[ "$physical" -ge "$logical" ] || continue
+			atf_check "$mkimg" -f vhdx -S "$logical" -P "$physical" \
+			    -s gpt -p freebsd-ufs:=payload -c 8M -o disk.vhdx
+			atf_check -e ignore -o save:geometry "$ugeom" stream disk.vhdx \
+			    disk0 vdisk inspect
+			atf_check -o match:"^Sectorsize: $logical$" cat geometry
+			atf_check -o match:"^Stripesize: $physical$" cat geometry
+			atf_check -o match:'^Stripeoffset: 0$' cat geometry
+			atf_check -e ignore -o file:payload "$ugeom" stream disk.vhdx \
+			    -n 4096 disk0 vdisk part -p disk0.vhdxp1
+		done
+	done
+	atf_check -e ignore -o match:'"stripesize":[[:space:]]*4096' \
+	    "$ugeom" stream disk.vhdx disk0 vdisk inspect --libxo json
+	atf_check "$mkimg" -f vhdx -P 8192 -c 8M -o invalid.vhdx
+	atf_check -s not-exit:0 -e match:'Cannot attach virtual disk image.*error 22' \
+	    "$ugeom" stream invalid.vhdx disk0 vdisk inspect
+}
+
 atf_test_case create_vmdk
 create_vmdk_head()
 {
@@ -275,6 +311,7 @@ atf_init_test_cases()
 	atf_add_test_case create_vhd
 	atf_add_test_case create_qcow
 	atf_add_test_case create_vhdx
+	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
 	atf_add_test_case export_vmdks
 }

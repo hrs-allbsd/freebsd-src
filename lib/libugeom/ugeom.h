@@ -9,6 +9,13 @@
 
 struct gctl_req;
 
+struct ugeom_provider_info {
+	off_t mediasize;
+	off_t stripesize;
+	off_t stripeoffset;
+	unsigned int sectorsize;
+};
+
 #define	UGEOM_OPEN_EBR	0x01	/* Interpret the root file as standalone EBR. */
 
 /*
@@ -25,6 +32,7 @@ bool	ugeom_active(void);
 int	ugeom_issue(struct gctl_req *);
 char	*ugeom_getxml(void);
 int	ugeom_info(const char *, off_t *, unsigned int *);
+int	ugeom_get_provider_info(const char *, struct ugeom_provider_info *);
 int	ugeom_can_write(const char *);
 int	ugeom_read(const char *, off_t, void *, size_t);
 int	ugeom_write(const char *, off_t, const void *, size_t);
