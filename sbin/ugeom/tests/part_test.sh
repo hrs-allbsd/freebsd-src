@@ -34,6 +34,47 @@ gpt_backup_restore_body()
 	atf_check -o file:table "$ugeom" part restore backup disk0
 }
 
+atf_test_case gpt_uuids
+gpt_uuids_head()
+{
+	atf_set descr "Create byte-identical GPT images with explicit GUIDs"
+}
+gpt_uuids_body()
+{
+	local before disk_uuid image nil_uuid part_uuid
+
+	ugeom_setup
+	disk_uuid=01234567-89ab-4cde-8123-456789abcdef
+	part_uuid=abcdef01-2345-4678-9abc-def012345678
+	nil_uuid=00000000-0000-0000-0000-000000000000
+	for image in one two; do
+		atf_check truncate -s 8m "$image"
+		atf_check -o ignore "$ugeom" part "$image" create -s GPT \
+		    -U "$disk_uuid" disk0
+		atf_check -o ignore "$ugeom" part "$image" add -b 64 -s 128 \
+		    -t freebsd-ufs -U "$part_uuid" disk0
+	done
+	atf_check cmp one two
+	atf_check -o save:conf "$ugeom" part one list disk0
+	atf_check -o match:"diskuuid: $disk_uuid" cat conf
+	atf_check -o match:"rawuuid: $part_uuid" cat conf
+	atf_check -o match:'disk0[[:space:]]+GPT' "$ugeom" part one show disk0
+
+	before=$(sha256 -q one)
+	atf_check -s not-exit:0 -e ignore "$ugeom" part one add -b 192 \
+	    -s 128 -t freebsd-ufs -U "$part_uuid" disk0
+	atf_check -s not-exit:0 -e ignore "$ugeom" part one add -b 192 \
+	    -s 128 -t freebsd-ufs -U "$nil_uuid" disk0
+	atf_check_equal "$before" "$(sha256 -q one)"
+	atf_check truncate -s 8m invalid
+	before=$(sha256 -q invalid)
+	atf_check -s not-exit:0 -e ignore "$ugeom" part invalid create \
+	    -s GPT -U bogus disk0
+	atf_check -s not-exit:0 -e match:'UUID requires GPT' \
+	    "$ugeom" part invalid create -s MBR -U "$disk_uuid" disk0
+	atf_check_equal "$before" "$(sha256 -q invalid)"
+}
+
 atf_test_case gpt_bootcode
 gpt_bootcode_head()
 {
@@ -356,6 +397,7 @@ atf_init_test_cases()
 {
 	atf_add_test_case topology
 	atf_add_test_case gpt_backup_restore
+	atf_add_test_case gpt_uuids
 	atf_add_test_case gpt_bootcode
 	atf_add_test_case gpt_physical_sectors
 	atf_add_test_case gpt_write_policy

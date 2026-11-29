@@ -97,10 +97,11 @@ struct g_command PUBSYM(class_commands)[] = {
 		{ 't', "type", NULL, G_TYPE_STRING },
 		{ 'i', GPART_PARAM_INDEX, G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'l', "label", G_VAL_OPTIONAL, G_TYPE_STRING },
+		{ 'U', "uuid", G_VAL_OPTIONAL, G_TYPE_STRING },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "-t type [-a alignment] [-b start] [-s size] [-i index] "
-		"[-l label] [-f flags] geom"
+		"[-l label] [-U uuid] [-f flags] geom"
 	},
 	{ "backup", 0, gpart_backup, G_NULL_OPTS,
 	    "geom"
@@ -120,9 +121,10 @@ struct g_command PUBSYM(class_commands)[] = {
 	{ "create", G_FLAG_WRITE, gpart_issue, {
 		{ 's', "scheme", NULL, G_TYPE_STRING },
 		{ 'n', "entries", G_VAL_OPTIONAL, G_TYPE_NUMBER },
+		{ 'U', "uuid", G_VAL_OPTIONAL, G_TYPE_STRING },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
-	    "-s scheme [-n entries] [-f flags] provider"
+	    "-s scheme [-n entries] [-U uuid] [-f flags] provider"
 	},
 	{ "delete", G_FLAG_WRITE, gpart_issue, {
 		{ 'i', GPART_PARAM_INDEX, NULL, G_TYPE_NUMBER },

@@ -38,6 +38,7 @@
 .Op Fl s Ar size
 .Op Fl i Ar index
 .Op Fl l Ar label
+.Op Fl U Ar uuid
 .Op Fl f Ar flags
 .Ar geom
 .\" ==== BACKUP ====
@@ -61,6 +62,7 @@
 .Cm create
 .Fl s Ar scheme
 .Op Fl n Ar entries
+.Op Fl U Ar uuid
 .Op Fl f Ar flags
 .Ar provider
 .\" ==== DELETE ====
@@ -199,6 +201,11 @@ Create a partition of type
 .Ar type .
 Partition types are discussed below in the section entitled
 .Sx "PARTITION TYPES" .
+.It Fl U Ar uuid
+Set the new GPT partition's unique GUID.
+The value must be a non-zero UUID and must differ from the GUIDs of
+other partitions in the table.
+If omitted, a UUID is generated.
 .El
 .\" ==== BACKUP ====
 .It Cm backup
@@ -306,6 +313,9 @@ entries.
 Specify the partitioning scheme to use.
 The kernel must have support for a particular scheme before
 that scheme can be used to partition a disk.
+.It Fl U Ar uuid
+Set the new GPT disk GUID to a non-zero UUID.
+If omitted, a UUID is generated.
 .El
 .\" ==== DELETE ====
 .It Cm delete

@@ -1607,6 +1607,7 @@ static void
 g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 {
 	struct g_part_parms gpp;
+	struct g_part_scheme *scheme;
 	struct g_part_table *table;
 	struct gctl_req_arg *ap;
 	enum g_part_ctl ctlreq;
@@ -1627,7 +1628,8 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 			ctlreq = G_PART_CTL_ADD;
 			mparms |= G_PART_PARM_GEOM | G_PART_PARM_SIZE |
 			    G_PART_PARM_START | G_PART_PARM_TYPE;
-			oparms |= G_PART_PARM_INDEX | G_PART_PARM_LABEL;
+			oparms |= G_PART_PARM_INDEX | G_PART_PARM_LABEL |
+			    G_PART_PARM_UUID;
 		}
 		break;
 	case 'b':
@@ -1645,7 +1647,7 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 		} else if (!strcmp(verb, "create")) {
 			ctlreq = G_PART_CTL_CREATE;
 			mparms |= G_PART_PARM_PROVIDER | G_PART_PARM_SCHEME;
-			oparms |= G_PART_PARM_ENTRIES;
+			oparms |= G_PART_PARM_ENTRIES | G_PART_PARM_UUID;
 		}
 		break;
 	case 'd':
@@ -1759,6 +1761,10 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 			if (!strcmp(ap->name, "type"))
 				parm = G_PART_PARM_TYPE;
 			break;
+		case 'u':
+			if (!strcmp(ap->name, "uuid"))
+				parm = G_PART_PARM_UUID;
+			break;
 		case 'v':
 			if (!strcmp(ap->name, "verb"))
 				continue;
@@ -1825,6 +1831,9 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 		case G_PART_PARM_TYPE:
 			error = g_part_parm_str(req, ap->name, &gpp.gpp_type);
 			break;
+		case G_PART_PARM_UUID:
+			error = g_part_parm_str(req, ap->name, &gpp.gpp_uuid);
+			break;
 		case G_PART_PARM_VERSION:
 			error = g_part_parm_uint32(req, ap->name,
 			    &gpp.gpp_version);
@@ -1847,6 +1856,18 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 		parm = mparms - (gpp.gpp_parms & mparms);
 		gctl_error(req, "%d param '%x'", ENOATTR, parm);
 		return;
+	}
+
+	if (gpp.gpp_parms & G_PART_PARM_UUID) {
+		scheme = gpp.gpp_scheme;
+		if (ctlreq == G_PART_CTL_ADD) {
+			table = gpp.gpp_geom->softc;
+			scheme = (table != NULL) ? table->gpt_scheme : NULL;
+		}
+		if (scheme == NULL || strcmp(scheme->name, "GPT") != 0) {
+			gctl_error(req, "%d UUID requires GPT", EOPNOTSUPP);
+			return;
+		}
 	}
 
 	/* Obtain permissions if possible/necessary. */

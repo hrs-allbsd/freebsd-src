@@ -662,17 +662,46 @@ gpt_parse_type(const char *type, struct uuid *uuid)
 }
 
 static int
+gpt_parse_uuid(const char *text, struct uuid *uuid)
+{
+	int error;
+
+	error = parse_uuid(text, uuid);
+	if (error == 0 && EQUUID(uuid, &gpt_uuid_unused))
+		error = EINVAL;
+	return (error);
+}
+
+static int
 g_part_gpt_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
     struct g_part_parms *gpp)
 {
-	struct g_part_gpt_entry *entry;
+	struct g_part_entry *iter;
+	struct g_part_gpt_entry *entry, *other;
+	struct uuid uuid;
 	int error;
+
+	if (gpp->gpp_parms & G_PART_PARM_UUID) {
+		error = gpt_parse_uuid(gpp->gpp_uuid, &uuid);
+		if (error != 0)
+			return (error);
+		LIST_FOREACH(iter, &basetable->gpt_entry, gpe_entry) {
+			if (iter->gpe_deleted || iter->gpe_internal)
+				continue;
+			other = (struct g_part_gpt_entry *)iter;
+			if (EQUUID(&uuid, &other->ent.ent_uuid))
+				return (EEXIST);
+		}
+	}
 
 	entry = (struct g_part_gpt_entry *)baseentry;
 	error = gpt_parse_type(gpp->gpp_type, &entry->ent.ent_type);
 	if (error)
 		return (error);
-	kern_uuidgen(&entry->ent.ent_uuid, 1);
+	if (gpp->gpp_parms & G_PART_PARM_UUID)
+		entry->ent.ent_uuid = uuid;
+	else
+		kern_uuidgen(&entry->ent.ent_uuid, 1);
 	entry->ent.ent_lba_start = baseentry->gpe_start;
 	entry->ent.ent_lba_end = baseentry->gpe_end;
 	if (baseentry->gpe_deleted) {
@@ -706,7 +735,9 @@ g_part_gpt_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 {
 	struct g_provider *pp;
 	struct g_part_gpt_table *table;
+	struct uuid uuid;
 	size_t tblsz;
+	int error;
 
 	/* Our depth should be 0 unless nesting was explicitly enabled. */
 	if (!allow_nesting && basetable->gpt_depth != 0)
@@ -721,6 +752,12 @@ g_part_gpt_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 	    pp->sectorsize)
 		return (ENOSPC);
 
+	if (gpp->gpp_parms & G_PART_PARM_UUID) {
+		error = gpt_parse_uuid(gpp->gpp_uuid, &uuid);
+		if (error != 0)
+			return (error);
+	}
+
 	gpt_create_pmbr(table, pp);
 
 	/* Allocate space for the header */
@@ -729,7 +766,10 @@ g_part_gpt_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 	bcopy(GPT_HDR_SIG, table->hdr->hdr_sig, sizeof(table->hdr->hdr_sig));
 	table->hdr->hdr_revision = GPT_HDR_REVISION;
 	table->hdr->hdr_size = offsetof(struct gpt_hdr, padding);
-	kern_uuidgen(&table->hdr->hdr_uuid, 1);
+	if (gpp->gpp_parms & G_PART_PARM_UUID)
+		table->hdr->hdr_uuid = uuid;
+	else
+		kern_uuidgen(&table->hdr->hdr_uuid, 1);
 	table->hdr->hdr_entries = basetable->gpt_entries;
 	table->hdr->hdr_entsz = sizeof(struct gpt_ent);
 
@@ -774,6 +814,7 @@ g_part_gpt_dumpconf(struct g_part_table *table, struct g_part_entry *baseentry,
     struct sbuf *sb, const char *indent)
 {
 	struct g_part_gpt_entry *entry;
+	struct g_part_gpt_table *gpt;
 
 	entry = (struct g_part_gpt_entry *)baseentry;
 	if (indent == NULL) {
@@ -807,6 +848,10 @@ g_part_gpt_dumpconf(struct g_part_table *table, struct g_part_entry *baseentry,
 		sbuf_cat(sb, "</efimedia>\n");
 	} else {
 		/* confxml: scheme information */
+		gpt = (struct g_part_gpt_table *)table;
+		sbuf_printf(sb, "%s<diskuuid>", indent);
+		sbuf_printf_uuid(sb, &gpt->hdr->hdr_uuid);
+		sbuf_cat(sb, "</diskuuid>\n");
 	}
 }
 
