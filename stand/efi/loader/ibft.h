@@ -11,9 +11,9 @@
 struct ibft_config {
 	char initiator[224];
 	char target[224];
-	char address[16];
-	char gateway[16];
-	char portal[16];
+	char address[46];
+	char gateway[46];
+	char portal[46];
 	char mac[18];
 	char lun[17];
 	struct iscsi_boot_auth auth;

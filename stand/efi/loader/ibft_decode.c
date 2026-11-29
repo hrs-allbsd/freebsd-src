@@ -72,22 +72,44 @@ credential(const unsigned char *p, size_t len, const unsigned char *field,
 	return (0);
 }
 
-static int
-ipv4(const unsigned char *p, char *dst, int optional)
+/* iBFT uses IPv4-mapped addresses or native IPv6 in its 16-byte fields. */
+static unsigned
+ip_version(const unsigned char *p)
 {
-	static const unsigned char zero[16];
 	static const unsigned char mapped[12] =
 	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255 };
 
-	if (optional && memcmp(p, zero, 16) == 0) {
-		strcpy(dst, "0.0.0.0");
+	return (memcmp(p, mapped, sizeof(mapped)) == 0 ? 4 : 6);
+}
+
+static int
+ip_address(const unsigned char *p, char *dst, unsigned version, int optional)
+{
+	static const unsigned char zero[16];
+
+	if (memcmp(p, zero, sizeof(zero)) == 0) {
+		if (!optional)
+			return (EINVAL);
+		strcpy(dst, version == 4 ? "0.0.0.0" : "::");
 		return (0);
 	}
-	if (memcmp(p, mapped, 12) != 0)
+	if (ip_version(p) != version)
 		return (EAFNOSUPPORT);
-	if (!optional && (p[12] == 0 || p[12] >= 224))
-		return (EINVAL);
-	snprintf(dst, 16, "%u.%u.%u.%u", p[12], p[13], p[14], p[15]);
+	if (version == 4) {
+		if (!optional && (p[12] == 0 || p[12] >= 224))
+			return (EINVAL);
+		snprintf(dst, 46, "%u.%u.%u.%u", p[12], p[13], p[14], p[15]);
+	} else {
+		if (p[0] == 255 ||
+		    (memcmp(p, zero, 15) == 0 && p[15] == 1))
+			return (EINVAL);
+		/* libsa has no inet_ntop(); an uncompressed address is unambiguous. */
+		snprintf(dst, 46, "%x:%x:%x:%x:%x:%x:%x:%x",
+		    (p[0] << 8) | p[1], (p[2] << 8) | p[3],
+		    (p[4] << 8) | p[5], (p[6] << 8) | p[7],
+		    (p[8] << 8) | p[9], (p[10] << 8) | p[11],
+		    (p[12] << 8) | p[13], (p[14] << 8) | p[15]);
+	}
 	return (0);
 }
 
@@ -97,7 +119,7 @@ ibft_decode(const void *data, size_t available, struct ibft_config *out)
 	const unsigned char *p = data, *c, *ini, *t = NULL, *nic = NULL, *b;
 	struct ibft_config cfg;
 	size_t len, i;
-	unsigned sum = 0, selected = 0, off;
+	unsigned sum = 0, selected = 0, off, version;
 	int error;
 
 	memset(out, 0, sizeof(*out));
@@ -148,7 +170,10 @@ ibft_decode(const void *data, size_t available, struct ibft_config *out)
 			nic = b;
 		}
 	}
-	if (nic == NULL || nic[22] > 32 || u16(nic + 88) > 4094)
+	if (nic == NULL || u16(nic + 88) > 4094)
+		return (EINVAL);
+	version = ip_version(nic + 6);
+	if (nic[22] > (version == 4 ? 32 : 128))
 		return (EINVAL);
 	/* RADIUS credentials cannot be resolved by this bootstrap. */
 	if (t[32] > 2 || (t[5] & 12) != 0)
@@ -175,9 +200,9 @@ ibft_decode(const void *data, size_t available, struct ibft_config *out)
 	    sizeof(cfg.initiator))) != 0 ||
 	    (error = name(p, len, t + 34, cfg.target,
 	    sizeof(cfg.target))) != 0 ||
-	    (error = ipv4(nic + 6, cfg.address, 0)) != 0 ||
-	    (error = ipv4(nic + 24, cfg.gateway, 1)) != 0 ||
-	    (error = ipv4(t + 6, cfg.portal, 0)) != 0)
+	    (error = ip_address(nic + 6, cfg.address, version, 0)) != 0 ||
+	    (error = ip_address(nic + 24, cfg.gateway, version, 1)) != 0 ||
+	    (error = ip_address(t + 6, cfg.portal, version, 0)) != 0)
 		return (error);
 	cfg.prefix = nic[22];
 	cfg.port = u16(t + 22);
