@@ -27,6 +27,7 @@ struct sdiob_softc {
 	struct card_info		cardinfo;
 	struct cam_periph		*periph;
 	union ccb			*ccb;
+	bool				recovering;
 	struct task			discover_task;
 
 	/* Newbus side. */

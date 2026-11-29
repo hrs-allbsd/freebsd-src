@@ -198,6 +198,10 @@ sdio_rw_direct(device_t dev, uint8_t fn, uint32_t addr, bool wr,
 
 	sc = device_get_softc(dev);
 	cam_periph_lock(sc->periph);
+	if (sc->recovering) {
+		cam_periph_unlock(sc->periph);
+		return (EBUSY);
+	}
 	error = sdiob_rw_direct_sc(sc, fn, addr, wr, val);
 	cam_periph_unlock(sc->periph);
 	return (error);
@@ -418,6 +422,10 @@ sdiob_rw_extended(device_t dev, uint8_t fn, uint32_t addr, bool wr,
 
 	sc = device_get_softc(dev);
 	cam_periph_lock(sc->periph);
+	if (sc->recovering) {
+		cam_periph_unlock(sc->periph);
+		return (EBUSY);
+	}
 	error = sdiob_rw_extended_sc(sc, fn, addr, wr, size, buffer, incaddr);
 	cam_periph_unlock(sc->periph);
 	return (error);
@@ -1050,7 +1058,136 @@ free_scan:
 }
 
 static int
-sdiob_reset_sysctl(SYSCTL_HANDLER_ARGS)
+sdiob_select_command(struct cam_periph *periph, union ccb *ccb,
+    uint32_t opcode, uint32_t arg, uint32_t flags, uint32_t *response)
+{
+	int error;
+
+	memset(ccb, 0, sizeof(*ccb));
+	xpt_setup_ccb(&ccb->ccb_h, periph->path, CAM_PRIORITY_NORMAL);
+	cam_fill_mmcio(&ccb->mmcio, 0, NULL, CAM_DIR_NONE, opcode, arg,
+	    flags, NULL, 500);
+	error = cam_periph_runccb(ccb, sdioerror, CAM_FLAG_NONE, 0, NULL);
+	if (error == 0 && ccb->mmcio.cmd.error != MMC_ERR_NONE)
+		error = EIO;
+	if (error == 0)
+		*response = ccb->mmcio.cmd.resp[0];
+	return (error);
+}
+
+static int
+sdiob_aic8800_bt_select(struct cam_periph *periph, union ccb *ccb)
+{
+	struct mmc_params *mmcp;
+	uint32_t ocr, r4, r6, r1;
+	uint16_t rca;
+	int error;
+
+	mmcp = &periph->path->device->mmc_ident_data;
+	error = sdiob_select_command(periph, ccb, IO_SEND_OP_COND, 0,
+	    MMC_RSP_R4, &r4);
+	if (error != 0)
+		return (error);
+	ocr = r4 & mmcp->io_ocr & R4_IO_OCR_MASK;
+	if (ocr == 0 || (r4 & R4_IO_MEM_PRESENT) != 0 ||
+	    R4_IO_NUM_FUNCTIONS(r4) != mmcp->sdio_func_count)
+		return (ENXIO);
+
+	for (u_int i = 0; i < 10; i++) {
+		error = sdiob_select_command(periph, ccb, IO_SEND_OP_COND,
+		    ocr, MMC_RSP_R4, &r4);
+		if (error != 0)
+			return (error);
+		if ((r4 & MMC_OCR_CARD_BUSY) != 0)
+			break;
+		cam_periph_unlock(periph);
+		pause_sbt("sdiordy", SBT_1MS * 10, 0, 0);
+		cam_periph_lock(periph);
+		if ((periph->flags & CAM_PERIPH_INVALID) != 0)
+			return (ENXIO);
+	}
+	if ((r4 & MMC_OCR_CARD_BUSY) == 0)
+		return (ETIMEDOUT);
+
+	error = sdiob_select_command(periph, ccb, SD_SEND_RELATIVE_ADDR, 0,
+	    MMC_RSP_R6 | MMC_CMD_BCR, &r6);
+	if (error != 0)
+		return (error);
+	rca = r6 >> 16;
+	if (rca == 0 || (r6 & 0xe000) != 0)
+		return (EIO);
+	error = sdiob_select_command(periph, ccb, MMC_SELECT_CARD,
+	    (uint32_t)rca << 16, MMC_RSP_R1B | MMC_CMD_AC, &r1);
+	if (error != 0)
+		return (error);
+	if ((r1 & (R1_COM_CRC_ERROR | R1_ILLEGAL_COMMAND | R1_CC_ERROR |
+	    R1_ERROR)) != 0)
+		return (EIO);
+	mmcp->card_rca = rca;
+	return (0);
+}
+
+static void
+sdiob_reselect_task(void *context, int pending __unused)
+{
+	struct sdiob_reset_request *req;
+	struct cam_path *path;
+	struct cam_periph *periph;
+	struct sdiob_softc *sc;
+	union ccb *ccb;
+
+	req = context;
+	req->error = ENXIO;
+	if (xpt_create_path(&path, NULL, req->bus, 0, 0) != CAM_REQ_CMP)
+		return;
+	ccb = xpt_alloc_ccb();
+
+	/* Check for attached SDIO consumers before blocking bridge I/O. */
+	bus_topo_lock();
+	xpt_path_lock(path);
+	periph = cam_periph_find(path, SDIOB_NAME_S);
+	if (periph == NULL || (periph->flags & CAM_PERIPH_INVALID) != 0)
+		goto out;
+	sc = periph->softc;
+	if (!sdiob_aic8800_bt_match(sc))
+		goto out;
+	req->error = EBUSY;
+	if (sc->sdio_state != SDIO_STATE_READY || sc->dev == NULL ||
+	    !device_is_attached(sc->dev))
+		goto out;
+	for (u_int i = 1; i < sc->cardinfo.num_funcs; i++) {
+		if (sc->child[i] != NULL && device_is_attached(sc->child[i]))
+			goto out;
+	}
+	req->error = cam_periph_acquire(periph);
+	if (req->error != 0)
+		goto out;
+	sc->recovering = true;
+	xpt_path_unlock(path);
+	bus_topo_unlock();
+
+	xpt_path_lock(path);
+	if ((periph->flags & CAM_PERIPH_INVALID) == 0) {
+		req->error = sdiob_aic8800_bt_select(periph, ccb);
+		if (req->error == 0)
+			req->error = sdiob_aic8800_bt_load(sc);
+	} else
+		req->error = ENXIO;
+	sc->recovering = false;
+	cam_periph_release_locked(periph);
+	xpt_path_unlock(path);
+	goto free_path;
+
+out:
+	xpt_path_unlock(path);
+	bus_topo_unlock();
+free_path:
+	xpt_free_ccb(ccb);
+	xpt_free_path(path);
+}
+
+static int
+sdiob_recovery_sysctl(SYSCTL_HANDLER_ARGS)
 {
 	struct sdiob_reset_request request;
 	struct task task;
@@ -1066,7 +1203,8 @@ sdiob_reset_sysctl(SYSCTL_HANDLER_ARGS)
 
 	request.bus = bus;
 	request.error = EIO;
-	TASK_INIT(&task, 0, sdiob_reset_task, &request);
+	TASK_INIT(&task, 0, arg2 != 0 ? sdiob_reselect_task : sdiob_reset_task,
+	    &request);
 	error = taskqueue_enqueue(taskqueue_sdiob, &task);
 	if (error != 0)
 		return (error);
@@ -1075,8 +1213,11 @@ sdiob_reset_sysctl(SYSCTL_HANDLER_ARGS)
 }
 
 SYSCTL_PROC(_hw_sdiob, OID_AUTO, aic8800_bt_reset,
-    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0, sdiob_reset_sysctl,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0, sdiob_recovery_sysctl,
     "I", "Reset an opted-in AIC8800D80 on the specified CAM bus");
+SYSCTL_PROC(_hw_sdiob, OID_AUTO, aic8800_bt_reselect,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 1, sdiob_recovery_sysctl,
+    "I", "Reselect and load firmware on an opted-in AIC8800D80 CAM bus");
 #endif
 
 static void
