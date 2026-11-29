@@ -96,6 +96,7 @@ static struct rk_clk rk3528_net_clks[] = {
 	CDIV(0, "gmac1_25m_div", "ppll", 0, 60, 2, 8),
 	MUX(0, "hclk_vpu_mux", hclk_vpu_parents, 0, 61, 2, 2),
 	MUX(0, "pclk_rkvenc_mux", pclk_parents, 0, 79, 4, 2),
+	COMP(0, "sdio0_div", sdmmc_parents, 0, 72, 0, 6, 6, 2),
 };
 static struct rk_cru_gate rk3528_net_gates[] = {
 	GATE(CLK_PPLL_100M_MATRIX, "clk_ppll_100m_src", "ppll_100m_div",
@@ -119,14 +120,20 @@ static struct rk_cru_gate rk3528_net_gates[] = {
 	GATE(HCLK_VPU_ROOT, "hclk_vpu_root", "hclk_vpu_mux", 25, 4),
 	GATE(PCLK_RKVENC_ROOT, "pclk_rkvenc_root", "pclk_rkvenc_mux", 36, 2),
 	GATE(PCLK_GPIO4, "pclk_gpio4", "pclk_rkvenc_root", 37, 8),
+	GATE(CCLK_SRC_SDIO0, "cclk_src_sdio0", "sdio0_div", 32, 1),
+	GATE(HCLK_SDIO0, "hclk_sdio0", "hclk_vpu_root", 32, 2),
 };
 
-/* UART0 is opt-in so the established console profiles stay unchanged. */
+/* UART and radio GPIO clocks for board profiles with the console clocks. */
 PLIST(uart0_parents) = { "clk_uart0_src", "clk_uart0_frac", "xin24m" };
+PLIST(uart2_parents) = { "clk_uart2_src", "clk_uart2_frac", "xin24m" };
 static struct rk_clk rk3528_uart_clks[] = {
 	CDIV(0, "uart0_src_div", "gpll", 0, 4, 5, 5),
 	FRACT(0, "uart0_frac_div", "clk_uart0_src", 0, 5),
 	MUX(CLK_UART0, "clk_uart0", uart0_parents, 0, 6, 0, 2),
+	CDIV(0, "uart2_src_div", "gpll", 0, 8, 2, 5),
+	FRACT(0, "uart2_frac_div", "clk_uart2_src", 0, 9),
+	MUX(CLK_UART2, "clk_uart2", uart2_parents, 0, 10, 0, 2),
 	MUX(0, "pclk_bus_mux", pclk_parents, 0, 43, 10, 2),
 };
 static struct rk_cru_gate rk3528_uart_gates[] = {
@@ -135,6 +142,11 @@ static struct rk_cru_gate rk3528_uart_gates[] = {
 	GATE(SCLK_UART0, "sclk_uart0", "clk_uart0", 0, 14),
 	GATE(PCLK_BUS_ROOT, "pclk_bus_root", "pclk_bus_mux", 8, 6),
 	GATE(PCLK_UART0, "pclk_uart0", "pclk_bus_root", 10, 7),
+	GATE(CLK_UART2_SRC, "clk_uart2_src", "uart2_src_div", 1, 2),
+	GATE(CLK_UART2_FRAC, "clk_uart2_frac", "uart2_frac_div", 1, 3),
+	GATE(SCLK_UART2, "sclk_uart2", "clk_uart2", 1, 4),
+	GATE(PCLK_UART2, "pclk_uart2", "pclk_vpu_root", 27, 7),
+	GATE(PCLK_GPIO1, "pclk_gpio1", "pclk_vpu_root", 26, 4),
 };
 
 /* I2C1 clocks for the board RTC; no other I2C controllers are exposed. */
