@@ -391,6 +391,23 @@ VNET_SYSUNINIT(in6_addr_event_vnet_drain, SI_SUB_VNET_DONE, SI_ORDER_LAST,
 static struct sx in6_control_sx;
 SX_SYSINIT(in6_control_sx, &in6_control_sx, "in6_control");
 
+static int
+in6_delete_ifa(struct in6_ifaddr *ia)
+{
+	bool claimed;
+
+	sx_assert(&in6_control_sx, SX_XLOCKED);
+	IN6_IFADDR_WLOCK();
+	claimed = in6_ifa_try_claim_removal(ia);
+	IN6_IFADDR_WUNLOCK();
+	if (!claimed)
+		return (EADDRNOTAVAIL);
+
+	in6_purgeifaddr(ia);
+	in6_addr_event_notify(ia->ia_ifp, ia, IFADDR_EVENT_DEL);
+	return (0);
+}
+
 void
 in6_newaddrmsg(struct in6_ifaddr *ia, int cmd)
 {
@@ -788,16 +805,8 @@ in6_control_ioctl(u_long cmd, void *data,
 		goto out;
 
 	case SIOCDIFADDR_IN6:
-		IN6_IFADDR_WLOCK();
-		if (!in6_ifa_try_claim_removal(ia)) {
-			IN6_IFADDR_WUNLOCK();
-			error = EADDRNOTAVAIL;
-			goto out;
-		}
-		IN6_IFADDR_WUNLOCK();
-		in6_purgeifaddr(ia);
-		in6_addr_event_notify(ifp, ia, IFADDR_EVENT_DEL);
-		break;
+		error = in6_delete_ifa(ia);
+		goto out;
 
 	default:
 		if (ifp->if_ioctl == NULL) {
@@ -1696,6 +1705,22 @@ in6_purgeaddr(struct ifaddr *ifa)
 
 	in6_newaddrmsg(ia, RTM_DELETE);
 	in6_unlink_ifa(ia, ifp);
+}
+
+/*
+ * The caller retains ia and may sleep.  If the ND timer owns the address,
+ * wait for its epoch before the caller looks for the next address.
+ */
+void
+in6_purgeifaddr_live(struct in6_ifaddr *ia)
+{
+	int error;
+
+	sx_xlock(&in6_control_sx);
+	error = in6_delete_ifa(ia);
+	sx_xunlock(&in6_control_sx);
+	if (error == EADDRNOTAVAIL)
+		NET_EPOCH_WAIT();
 }
 
 /*

@@ -1277,7 +1277,7 @@ tundtor(void *data)
 	if (ifp->if_drv_flags & IFF_DRV_RUNNING) {
 		ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
 		TUN_UNLOCK(tp);
-		if_purgeaddrs(ifp);
+		if_purgeaddrs_live(ifp);
 		TUN_LOCK(tp);
 	}
 

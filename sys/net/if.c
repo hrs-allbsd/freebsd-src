@@ -948,8 +948,8 @@ SYSINIT(ifepochalloc, SI_SUB_EPOCH, SI_ORDER_ANY, if_epochalloc, NULL);
 /*
  * Remove any unicast or broadcast network addresses from an interface.
  */
-void
-if_purgeaddrs(struct ifnet *ifp)
+static void
+if_purgeaddrs_internal(struct ifnet *ifp, bool live __unused)
 {
 	struct ifaddr *ifa;
 
@@ -971,6 +971,18 @@ if_purgeaddrs(struct ifnet *ifp)
 			if (ifa->ifa_addr->sa_family != AF_LINK)
 				break;
 		}
+#ifdef INET6
+		if (live && ifa != NULL && ifa->ifa_addr->sa_family == AF_INET6) {
+			bool referenced = ifa_try_ref(ifa);
+
+			NET_EPOCH_EXIT(et);
+			if (referenced) {
+				in6_purgeifaddr_live((struct in6_ifaddr *)ifa);
+				ifa_free(ifa);
+			}
+			continue;
+		}
+#endif
 		NET_EPOCH_EXIT(et);
 
 		if (ifa == NULL)
@@ -999,6 +1011,28 @@ if_purgeaddrs(struct ifnet *ifp)
 		IF_ADDR_WUNLOCK(ifp);
 		ifa_free(ifa);
 	}
+}
+
+void
+if_purgeaddrs(struct ifnet *ifp)
+{
+
+	if_purgeaddrs_internal(ifp, false);
+}
+
+/*
+ * Purge addresses and notify IPv6 consumers when the interface stays
+ * attached.  Keep it in the same VNET throughout the purge.
+ */
+void
+if_purgeaddrs_live(struct ifnet *ifp)
+{
+
+	sx_xlock(&ifnet_detach_sxlock);
+	CURVNET_SET_QUIET(ifp->if_vnet);
+	if_purgeaddrs_internal(ifp, true);
+	CURVNET_RESTORE();
+	sx_xunlock(&ifnet_detach_sxlock);
 }
 
 /*
