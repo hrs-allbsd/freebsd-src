@@ -257,6 +257,58 @@ create_qcow_body()
 	done
 }
 
+atf_test_case qcow_zero_write
+qcow_zero_write_head()
+{
+	atf_set descr "Keep zero writes to unallocated QCOW and QCOW2 clusters sparse"
+	atf_set require.user unprivileged
+}
+qcow_zero_write_body()
+{
+	local boundary cluster format image
+
+	ugeom_setup
+	atf_check truncate -s 1024 zero
+	atf_check truncate -s 512 payload
+	printf X >> payload
+	atf_check truncate -s 1024 payload
+	for format in qcow qcow2; do
+		case "$format" in
+		qcow) cluster=4096 ;;
+		qcow2) cluster=65536 ;;
+		esac
+		image=$format.img
+		boundary=$((cluster - 512))
+		atf_check "$ugeom" vdisk "$image" create -f "$format" -s 8M
+		atf_check cp "$image" blank
+
+		# Neither a data cluster nor its L2 table should be allocated.
+		atf_check "$ugeom" stream "$image" -w -i zero -O "$boundary" \
+		    -n 1024 disk0 vdisk
+		atf_check cmp blank "$image"
+
+		# Only the second cluster contains nonzero input.
+		atf_check "$ugeom" stream "$image" -w -i payload -O "$boundary" \
+		    -n 1024 disk0 vdisk
+		atf_check_equal "$(( $(stat -f %z blank) + 2 * cluster ))" \
+		    "$(stat -f %z "$image")"
+		atf_check -o file:payload "$ugeom" stream "$image" -O "$boundary" \
+		    -n 1024 disk0 vdisk
+
+		# The first data cluster remains absent in an allocated L2 table.
+		atf_check cp "$image" reference
+		atf_check "$ugeom" stream "$image" -w -i zero -O "$boundary" \
+		    -n 512 disk0 vdisk
+		atf_check cmp reference "$image"
+
+		atf_check "$ugeom" stream "$image" -w -i zero -O "$boundary" \
+		    -n 1024 disk0 vdisk
+		atf_check_equal "$(stat -f %z reference)" "$(stat -f %z "$image")"
+		atf_check -o file:zero "$ugeom" stream "$image" -O "$boundary" \
+		    -n 1024 disk0 vdisk
+	done
+}
+
 atf_test_case qcow_4kn
 qcow_4kn_head()
 {
@@ -432,6 +484,7 @@ atf_init_test_cases()
 	atf_add_test_case vhd_zero_write
 	atf_add_test_case create_vhd_metadata
 	atf_add_test_case create_qcow
+	atf_add_test_case qcow_zero_write
 	atf_add_test_case qcow_4kn
 	atf_add_test_case create_vhdx
 	atf_add_test_case vhdx_sector_geometry

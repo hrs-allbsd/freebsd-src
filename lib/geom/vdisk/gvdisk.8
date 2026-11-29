@@ -116,6 +116,7 @@ without changing the capacity of the VDISK provider.
 Writing only zeros to an unallocated block leaves it unallocated.
 Standalone QCOW and QCOW2 images also require a writable backing
 provider that supports growth.
+Writing only zeros to an unallocated cluster leaves it unallocated.
 Writable QCOW2 images use exclusive clusters and 16-bit reference counts
 with no snapshots or optional feature bits.
 Allocation is limited by the coverage of the existing reference count table.

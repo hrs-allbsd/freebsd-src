@@ -292,6 +292,17 @@ qcow_alloc(struct vdisk_image *image, uint64_t len, uint64_t *off)
 	return (g_vdisk_update(image, block + index, count, sizeof(count)));
 }
 
+static bool
+qcow_is_zero(const uint8_t *src, size_t len)
+{
+
+	for (size_t i = 0; i < len; i++) {
+		if (src[i] != 0)
+			return (false);
+	}
+	return (true);
+}
+
 int
 g_vdisk_write_qcow(struct vdisk_image *image, uint64_t off, void *src,
     size_t len, size_t *completed)
@@ -314,6 +325,8 @@ g_vdisk_write_qcow(struct vdisk_image *image, uint64_t off, void *src,
 		return (EINVAL);
 	l2 = entry & mask;
 	if (l2 == 0) {
+		if (qcow_is_zero(src, len))
+			goto done;
 		error = qcow_alloc(image, roundup2(
 		    (uint64_t)image->u.qcow.l2_entries * 8,
 		    VDISK_BACKING_SECTOR), &l2);
@@ -347,6 +360,8 @@ g_vdisk_write_qcow(struct vdisk_image *image, uint64_t off, void *src,
 	base = entry & mask;
 	publish = base == 0 || (v2 && (entry & QCOW2_ZERO) != 0);
 	if (base == 0) {
+		if (qcow_is_zero(src, len))
+			goto done;
 		error = qcow_alloc(image, cluster, &base);
 		if (error != 0)
 			return (error);
@@ -376,6 +391,7 @@ g_vdisk_write_qcow(struct vdisk_image *image, uint64_t off, void *src,
 		if (error != 0)
 			return (error);
 	}
+done:
 	*completed = len;
 	return (0);
 }
