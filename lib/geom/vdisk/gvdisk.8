@@ -31,6 +31,9 @@ The
 command identifies the virtual disk image on a GEOM provider and
 exposes its logical sectors through a GEOM provider.
 The backing provider must have 512-byte sectors.
+If a standalone QCOW or QCOW2 file ends partway through a sector,
+zero-pad it to the next 512-byte boundary before exposing it as a
+backing provider.
 A regular file can be exposed as a backing provider with
 .Xr mdconfig 8 .
 .Pp
@@ -55,8 +58,13 @@ allows writes and supports growth, such as a writable vnode-backed
 device.
 Writes to unallocated blocks grow the backing image without changing
 the capacity of the VDISK provider.
-The other image formats are read-only.
-To attach a VHD read-only, use a read-only backing provider.
+Standalone QCOW and QCOW2 images also require a writable backing
+provider that supports growth.
+Writable QCOW2 images use exclusive clusters and 16-bit reference counts
+with no snapshots or optional feature bits.
+Allocation is limited by the coverage of the existing reference count table.
+VHDX and VMDK images are read-only.
+To attach an image read-only, use a read-only backing provider.
 .Pp
 VHDX reports the logical sector size recorded in its metadata.
 The other formats expose 512-byte logical sectors.

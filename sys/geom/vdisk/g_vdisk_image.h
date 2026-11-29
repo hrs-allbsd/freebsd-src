@@ -32,6 +32,9 @@ struct vdisk_image {
 		} vhd;
 		struct {
 			uint64_t l1;
+			uint64_t ref_table;
+			uint64_t ref_entries;
+			bool writable;
 			uint32_t cluster_size;
 			uint32_t l2_entries;
 		} qcow;
@@ -60,12 +63,19 @@ struct vdisk_extent {
 bool	g_vdisk_range(uint64_t, uint64_t, uint64_t);
 int	g_vdisk_pread(const struct vdisk_image *, uint64_t, void *, size_t);
 int	g_vdisk_grow(struct vdisk_image *, uint64_t);
+int	g_vdisk_zero(const struct vdisk_image *, uint64_t, uint64_t);
+int	g_vdisk_update(const struct vdisk_image *, uint64_t, const void *,
+	    size_t);
+int	g_vdisk_append(struct vdisk_image *, uint64_t, uint64_t, uint64_t,
+	    uint64_t *);
 int	g_vdisk_open_vhd(struct vdisk_image *);
 int	g_vdisk_write_vhd(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);
 int	g_vdisk_map_vhd(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_qcow(struct vdisk_image *, const uint8_t *);
+int	g_vdisk_write_qcow(struct vdisk_image *, uint64_t, void *, size_t,
+	    size_t *);
 int	g_vdisk_map_qcow(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_vhdx(struct vdisk_image *);

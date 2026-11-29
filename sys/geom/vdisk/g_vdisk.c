@@ -108,6 +108,62 @@ g_vdisk_grow(struct vdisk_image *image, uint64_t size)
 	return (error);
 }
 
+int
+g_vdisk_zero(const struct vdisk_image *image, uint64_t off, uint64_t len)
+{
+	void *zero;
+	size_t count;
+	int error;
+
+	zero = g_malloc(65536, M_WAITOK | M_ZERO);
+	error = 0;
+	for (; len != 0; off += count, len -= count) {
+		count = MIN(len, 65536);
+		error = g_write_data(image->consumer, off, zero, count);
+		if (error != 0)
+			break;
+	}
+	g_free(zero);
+	return (error);
+}
+
+int
+g_vdisk_update(const struct vdisk_image *image, uint64_t off,
+    const void *data, size_t len)
+{
+	uint8_t sector[VDISK_BACKING_SECTOR];
+	uint64_t start;
+	int error;
+
+	start = rounddown2(off, sizeof(sector));
+	KASSERT(len <= sizeof(sector) - (off - start),
+	    ("VDISK metadata update crosses a sector"));
+	error = g_vdisk_pread(image, start, sector, sizeof(sector));
+	if (error != 0)
+		return (error);
+	memcpy(sector + off - start, data, len);
+	return (g_write_data(image->consumer, start, sector, sizeof(sector)));
+}
+
+/*
+ * Allocate an aligned extent at the end of the backing provider.
+ * Do not assume that space newly exposed by a provider is already zeroed.
+ */
+int
+g_vdisk_append(struct vdisk_image *image, uint64_t align, uint64_t len,
+    uint64_t maxoff, uint64_t *off)
+{
+	int error;
+
+	*off = roundup2(image->backing_size, align);
+	if (*off > maxoff || !g_vdisk_range(*off, len, INT64_MAX))
+		return (EFBIG);
+	error = g_vdisk_grow(image, *off + len);
+	if (error != 0)
+		return (error);
+	return (g_vdisk_zero(image, *off, len));
+}
+
 static int
 g_vdisk_image_open(struct vdisk_image *image)
 {
@@ -169,6 +225,22 @@ g_vdisk_image_read(const struct vdisk_image *image, uint64_t off, void *dst,
 	return (error);
 }
 
+static int
+g_vdisk_image_write(struct vdisk_image *image, uint64_t off, void *src,
+    size_t len, size_t *completed)
+{
+
+	switch (image->format) {
+	case VDISK_VHD:
+		return (g_vdisk_write_vhd(image, off, src, len, completed));
+	case VDISK_QCOW:
+	case VDISK_QCOW2:
+		return (g_vdisk_write_qcow(image, off, src, len, completed));
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
 static void
 g_vdisk_worker(void *arg, int pending __unused)
 {
@@ -189,7 +261,7 @@ g_vdisk_worker(void *arg, int pending __unused)
 			error = g_io_flush(sc->image.consumer);
 		while (bp->bio_completed < bp->bio_length) {
 			if (bp->bio_cmd == BIO_WRITE)
-				error = g_vdisk_write_vhd(&sc->image,
+				error = g_vdisk_image_write(&sc->image,
 				    bp->bio_offset + bp->bio_completed,
 				    bp->bio_data + bp->bio_completed,
 				    bp->bio_length - bp->bio_completed, &count);
@@ -242,7 +314,7 @@ g_vdisk_access(struct g_provider *pp, int dr, int dw, int de)
 	else if (pp->acr + dr == 0 && pp->acw + dw == 0 && pp->ace + de == 0)
 		de--;
 	/* Dynamic writes also read the backing metadata. */
-	if (sc->image.format == VDISK_VHD)
+	if (sc->queue != NULL)
 		dr += dw;
 	return (g_access(cp, dr, dw, de));
 }
@@ -323,7 +395,7 @@ g_vdisk_resize(struct g_consumer *cp)
 	uint64_t size;
 
 	sc = cp->geom->softc;
-	if (sc != NULL && sc->writable && sc->image.format == VDISK_VHD) {
+	if (sc != NULL && sc->writable && sc->queue != NULL) {
 		size = cp->provider->mediasize;
 		if (size == sc->resize_size) {
 			sc->resize_size = 0;
@@ -405,8 +477,10 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	}
 	g_topology_lock();
 	canwrite = sc->image.format == VDISK_VHDF ||
-	    (sc->image.format == VDISK_VHD &&
-	    (backing->flags & G_PF_CANRESIZE) != 0);
+	    ((backing->flags & G_PF_CANRESIZE) != 0 &&
+	    (sc->image.format == VDISK_VHD ||
+	    ((sc->image.format == VDISK_QCOW ||
+	    sc->image.format == VDISK_QCOW2) && sc->image.u.qcow.writable)));
 	dw = 0;
 	/* Honor the explicit write request from older utilities. */
 	if (error == 0 && mode == VDISK_ACCESS_WRITE && !canwrite)

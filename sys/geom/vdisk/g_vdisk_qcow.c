@@ -3,7 +3,10 @@
 
 #include <sys/param.h>
 #include <sys/endian.h>
+#include <sys/malloc.h>
 #include <sys/systm.h>
+
+#include <geom/geom.h>
 
 #include "g_vdisk_image.h"
 
@@ -16,7 +19,7 @@
 int
 g_vdisk_open_qcow(struct vdisk_image *image, const uint8_t *hdr)
 {
-	uint64_t entries;
+	uint64_t entries, ref_bytes;
 	uint32_t version, cluster_bits, l2_bits;
 
 	version = be32dec(hdr + 4);
@@ -58,10 +61,26 @@ g_vdisk_open_qcow(struct vdisk_image *image, const uint8_t *hdr)
 	entries = howmany(image->size, 1ULL << (cluster_bits + l2_bits));
 	if (version != 1 && be32dec(hdr + 36) < entries)
 		return (EINVAL);
-	if (image->u.qcow.l1 < VDISK_BACKING_SECTOR ||
+	if (image->u.qcow.l1 < (version == 1 ? 48 : VDISK_BACKING_SECTOR) ||
 	    image->u.qcow.l1 % 8 != 0 ||
 	    !g_vdisk_range(image->u.qcow.l1, entries * 8, image->backing_size))
 		return (EINVAL);
+
+	if (version == 1) {
+		image->u.qcow.writable = true;
+		return (0);
+	}
+	image->u.qcow.ref_table = be64dec(hdr + 48);
+	ref_bytes = (uint64_t)be32dec(hdr + 56) * image->u.qcow.cluster_size;
+	image->u.qcow.ref_entries = ref_bytes / 8;
+	image->u.qcow.writable = ref_bytes != 0 && be32dec(hdr + 60) == 0 &&
+	    image->u.qcow.ref_table >= image->u.qcow.cluster_size &&
+	    image->u.qcow.ref_table % image->u.qcow.cluster_size == 0 &&
+	    image->u.qcow.l1 % image->u.qcow.cluster_size == 0 &&
+	    g_vdisk_range(image->u.qcow.ref_table, ref_bytes,
+	    image->backing_size) && (version == 2 ||
+	    (be64dec(hdr + 80) == 0 && be64dec(hdr + 88) == 0 &&
+	    be32dec(hdr + 96) == 4));
 	return (0);
 }
 
@@ -121,5 +140,201 @@ g_vdisk_map_qcow(const struct vdisk_image *image, uint64_t off,
 	    !g_vdisk_range(entry, image->u.qcow.cluster_size, image->backing_size))
 		return (EINVAL);
 	extent->offset = entry + within;
+	return (0);
+}
+
+static int
+qcow_read_entry(const struct vdisk_image *image, uint64_t off, uint64_t *entry)
+{
+	uint8_t buf[8];
+	int error;
+
+	error = g_vdisk_pread(image, off, buf, sizeof(buf));
+	if (error == 0)
+		*entry = be64dec(buf);
+	return (error);
+}
+
+static int
+qcow_write_entry(const struct vdisk_image *image, uint64_t off, uint64_t entry)
+{
+	uint8_t buf[8];
+
+	be64enc(buf, entry);
+	return (g_vdisk_update(image, off, buf, sizeof(buf)));
+}
+
+/* Locate the 16-bit refcount for a cluster in a writable QCOW2 image. */
+static int
+qcow_ref_offset(const struct vdisk_image *image, uint64_t off,
+    uint64_t *table, uint64_t *block, uint64_t *index)
+{
+	uint64_t cluster, entries, slot;
+	int error;
+
+	entries = image->u.qcow.cluster_size / 2;
+	cluster = off / image->u.qcow.cluster_size;
+	slot = cluster / entries;
+	if (slot >= image->u.qcow.ref_entries)
+		return (ENOSPC);
+	*table = image->u.qcow.ref_table + slot * 8;
+	*index = cluster % entries * 2;
+	error = qcow_read_entry(image, *table, block);
+	if (error != 0)
+		return (error);
+	if (*block != 0 && (*block < image->u.qcow.cluster_size ||
+	    *block % image->u.qcow.cluster_size != 0 ||
+	    !g_vdisk_range(*block, image->u.qcow.cluster_size,
+	    image->backing_size)))
+		return (EINVAL);
+	return (0);
+}
+
+static int
+qcow_ref_exclusive(const struct vdisk_image *image, uint64_t off)
+{
+	uint8_t buf[2];
+	uint64_t table, block, index;
+	int error;
+
+	error = qcow_ref_offset(image, off, &table, &block, &index);
+	if (error != 0)
+		return (error);
+	if (block == 0)
+		return (EINVAL);
+	error = g_vdisk_pread(image, block + index, buf, sizeof(buf));
+	if (error != 0)
+		return (error);
+	return (be16dec(buf) == 1 ? 0 : EOPNOTSUPP);
+}
+
+static int
+qcow_alloc(struct vdisk_image *image, uint64_t len, uint64_t *off)
+{
+	uint8_t count[2] = {0, 1};
+	uint64_t next, table, block, index, cluster;
+	int error;
+
+	cluster = image->u.qcow.cluster_size;
+	if (image->format == VDISK_QCOW)
+		return (g_vdisk_append(image, cluster, len, INT64_MAX, off));
+
+	next = roundup2(image->backing_size, cluster);
+	error = qcow_ref_offset(image, next, &table, &block, &index);
+	if (error != 0)
+		return (error);
+	if (block == 0) {
+		/* The new refcount block accounts for its own cluster. */
+		error = g_vdisk_append(image, cluster, cluster, QCOW2_OFFSET_MASK,
+		    &block);
+		if (error != 0)
+			return (error);
+		error = g_vdisk_update(image, block + index, count, sizeof(count));
+		if (error != 0)
+			return (error);
+		error = g_io_flush(image->consumer);
+		if (error != 0)
+			return (error);
+		error = qcow_write_entry(image, table, block);
+		if (error != 0)
+			return (error);
+		next = image->backing_size;
+		error = qcow_ref_offset(image, next, &table, &block, &index);
+		if (error != 0)
+			return (error);
+		if (block == 0)
+			return (ENOSPC);
+	}
+	error = g_vdisk_append(image, cluster, cluster, QCOW2_OFFSET_MASK, off);
+	if (error != 0)
+		return (error);
+	return (g_vdisk_update(image, block + index, count, sizeof(count)));
+}
+
+int
+g_vdisk_write_qcow(struct vdisk_image *image, uint64_t off, void *src,
+    size_t len, size_t *completed)
+{
+	uint64_t l1, l2, entry, base, cluster, index, within, mask;
+	bool v2, publish;
+	int error;
+
+	v2 = image->format == VDISK_QCOW2;
+	cluster = image->u.qcow.cluster_size;
+	within = off % cluster;
+	index = off / cluster;
+	len = MIN(len, MIN(cluster - within, 65536));
+	l1 = image->u.qcow.l1 + index / image->u.qcow.l2_entries * 8;
+	error = qcow_read_entry(image, l1, &entry);
+	if (error != 0)
+		return (error);
+	mask = v2 ? QCOW2_OFFSET_MASK : UINT64_MAX;
+	if (v2 && (entry & ~(mask | QCOW_COPIED)) != 0)
+		return (EINVAL);
+	l2 = entry & mask;
+	if (l2 == 0) {
+		error = qcow_alloc(image, roundup2(
+		    (uint64_t)image->u.qcow.l2_entries * 8,
+		    VDISK_BACKING_SECTOR), &l2);
+		if (error != 0)
+			return (error);
+		error = g_io_flush(image->consumer);
+		if (error != 0)
+			return (error);
+		error = qcow_write_entry(image, l1, l2 | (v2 ? QCOW_COPIED : 0));
+		if (error != 0)
+			return (error);
+	} else {
+		if (l2 % (v2 ? cluster : 8) != 0 ||
+		    !g_vdisk_range(l2, (uint64_t)image->u.qcow.l2_entries * 8,
+		    image->backing_size))
+			return (EINVAL);
+		if (v2) {
+			error = qcow_ref_exclusive(image, l2);
+			if (error != 0)
+				return (error);
+		}
+	}
+	l2 += index % image->u.qcow.l2_entries * 8;
+	error = qcow_read_entry(image, l2, &entry);
+	if (error != 0)
+		return (error);
+	if ((entry & (v2 ? QCOW2_COMPRESSED : QCOW1_COMPRESSED)) != 0)
+		return (EOPNOTSUPP);
+	if (v2 && (entry & ~(mask | QCOW_COPIED | QCOW2_ZERO)) != 0)
+		return (EINVAL);
+	base = entry & mask;
+	publish = base == 0 || (v2 && (entry & QCOW2_ZERO) != 0);
+	if (base == 0) {
+		error = qcow_alloc(image, cluster, &base);
+		if (error != 0)
+			return (error);
+	} else {
+		if (base % (v2 ? cluster : VDISK_BACKING_SECTOR) != 0 ||
+		    !g_vdisk_range(base, cluster, image->backing_size))
+			return (EINVAL);
+		if (v2) {
+			error = qcow_ref_exclusive(image, base);
+			if (error != 0)
+				return (error);
+			if (publish) {
+				error = g_vdisk_zero(image, base, cluster);
+				if (error != 0)
+					return (error);
+			}
+		}
+	}
+	error = g_write_data(image->consumer, base + within, src, len);
+	if (error != 0)
+		return (error);
+	if (publish) {
+		error = g_io_flush(image->consumer);
+		if (error != 0)
+			return (error);
+		error = qcow_write_entry(image, l2, base | (v2 ? QCOW_COPIED : 0));
+		if (error != 0)
+			return (error);
+	}
+	*completed = len;
 	return (0);
 }

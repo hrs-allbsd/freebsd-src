@@ -195,6 +195,59 @@ writable_dynamic_vhd_cleanup()
 	vdisk_cleanup
 }
 
+atf_test_case writable_qcow cleanup
+writable_qcow_head()
+{
+	atf_set descr "Write and reopen standalone QCOW and QCOW2"
+	atf_set require.user root
+	atf_set require.progs "mdconfig mkimg diskinfo"
+}
+writable_qcow_body()
+{
+	local format md out before capacity lba
+
+	vdisk_setup
+	printf 'VDISK write beyond the initial data\n' > payload
+	atf_check truncate -s 4096 payload
+	atf_check dd if=/dev/zero of=zero bs=4096 count=1 status=none
+	lba=6144
+	for format in qcow qcow2; do
+		atf_check "$mkimg" -f "$format" -c 32M -o "write.$format"
+		before=$(stat -f %z "write.$format")
+		md=$(vdisk_md "write.$format" "$format") ||
+		    atf_fail "mdconfig failed"
+		out="$md.$format"
+		atf_check "$geom" vdisk attach "$md"
+		capacity=$(diskinfo "/dev/$out" | awk '{print $3}')
+		atf_check -o file:zero dd if="/dev/$out" bs=4096 skip="$lba" \
+		    count=1 status=none
+		atf_check dd if=payload of="/dev/$out" bs=4096 seek="$lba" \
+		    count=1 status=none
+		atf_check test "$(stat -f %z "write.$format")" -gt "$before"
+		atf_check_equal "$capacity" \
+		    "$(diskinfo "/dev/$out" | awk '{print $3}')"
+		atf_check "$geom" vdisk detach "$out"
+		atf_check mdconfig -d -u "$md"
+		atf_check rm md.units
+
+		md=$(vdisk_md "write.$format" "$format" -o readonly) ||
+		    atf_fail "mdconfig failed"
+		out="$md.$format"
+		atf_check "$geom" vdisk attach "$md"
+		atf_check -o file:payload dd if="/dev/$out" bs=4096 skip="$lba" \
+		    count=1 status=none
+		atf_check -o file:zero dd if="/dev/$out" bs=4096 \
+		    skip="$((lba + 1))" count=1 status=none
+		atf_check "$geom" vdisk detach "$out"
+		atf_check mdconfig -d -u "$md"
+		atf_check rm md.units
+	done
+}
+writable_qcow_cleanup()
+{
+	vdisk_cleanup
+}
+
 atf_test_case invalid_vhd cleanup
 invalid_vhd_head()
 {
@@ -242,11 +295,13 @@ vdisk_mapped()
 	out="$md.$suffix"
 	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "$md"
-	if [ "$format" != vhd ]; then
+	case "$format" in
+	vhdx|vmdk|vmdks)
 		atf_check -s not-exit:0 -e match:'Read-only file system' \
 		    dd if=/dev/zero of="/dev/$out" bs="$sectorsize" count=1 \
 		    status=none
-	fi
+		;;
+	esac
 	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
 	atf_check_equal "$sectorsize" "$(diskinfo "/dev/$out" | awk '{print $2}')"
 	atf_check -o file:payload dd if="/dev/${out}p1" bs=64k status=none
@@ -297,6 +352,7 @@ atf_init_test_cases()
 	atf_add_test_case fixed_vhd
 	atf_add_test_case writable_fixed_vhd
 	atf_add_test_case writable_dynamic_vhd
+	atf_add_test_case writable_qcow
 	atf_add_test_case invalid_vhd
 	atf_add_test_case mapped_formats
 	atf_add_test_case stream_vmdk
