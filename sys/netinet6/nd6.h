@@ -223,6 +223,7 @@ struct nd_prefix {
 	LIST_HEAD(pr_rtrhead, nd_pfxrouter) ndpr_advrtrs;
 	u_char	ndpr_plen;
 	bool	ndpr_flushing;	/* ND6 lock */
+	bool	ndpr_unlinked;	/* ND6 lock */
 	int	ndpr_addrcnt;	/* count of derived addresses */
 	volatile u_int ndpr_refcnt;
 };
@@ -407,6 +408,7 @@ void nd6_defrouter_timer(void);
 void nd6_defrouter_init(void);
 int nd6_prelist_add(struct nd_prefixctl *, struct nd_prefix **);
 void nd6_prefix_unlink(struct nd_prefix *, struct nd_prhead *);
+bool nd6_prefix_try_unlink(struct nd_prefix *, struct nd_prhead *);
 void nd6_prefix_del(struct nd_prefix *);
 void nd6_prefix_clear_routers(struct nd_prefix *);
 void nd6_prefix_ref(struct nd_prefix *);

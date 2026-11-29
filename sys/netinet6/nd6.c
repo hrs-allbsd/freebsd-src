@@ -1101,10 +1101,8 @@ restart:
 		    time_uptime - pr->ndpr_lastupdate <= pr->ndpr_vltime)
 			continue;
 
-		if (pr->ndpr_addrcnt == 0) {
-			nd6_prefix_unlink(pr, &prl);
+		if (nd6_prefix_try_unlink(pr, &prl))
 			continue;
-		}
 		if ((pr->ndpr_stateflags & NDPRF_ONLINK) != 0) {
 			genid = V_nd6_list_genid;
 			nd6_prefix_ref(pr);

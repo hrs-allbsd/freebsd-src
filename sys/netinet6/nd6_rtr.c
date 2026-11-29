@@ -1450,10 +1450,24 @@ nd6_prefix_unlink(struct nd_prefix *pr, struct nd_prhead *list)
 
 	ND6_WLOCK_ASSERT();
 
+	KASSERT(!pr->ndpr_unlinked, ("prefix already unlinked"));
+	pr->ndpr_unlinked = true;
 	LIST_REMOVE(pr, ndpr_entry);
 	V_nd6_list_genid++;
 	if (list != NULL)
 		LIST_INSERT_HEAD(list, pr, ndpr_entry);
+}
+
+/* Claim prefix removal after all derived addresses are gone. */
+bool
+nd6_prefix_try_unlink(struct nd_prefix *pr, struct nd_prhead *list)
+{
+
+	ND6_WLOCK_ASSERT();
+	if (pr->ndpr_unlinked || pr->ndpr_flushing || pr->ndpr_addrcnt != 0)
+		return (false);
+	nd6_prefix_unlink(pr, list);
+	return (true);
 }
 
 /*

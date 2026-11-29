@@ -1827,6 +1827,7 @@ void
 in6_purgeifaddr(struct in6_ifaddr *ia)
 {
 	struct nd_prefix *pr;
+	bool remove;
 
 	/*
 	 * If the address being deleted is the only one that owns
@@ -1838,14 +1839,21 @@ in6_purgeifaddr(struct in6_ifaddr *ia)
 	 * the ioctl operation.
 	 * Note that in6_purgeaddr() will decrement ndpr_addrcnt.
 	 */
+	ND6_RLOCK();
 	pr = ia->ia6_ndpr;
+	if (pr != NULL)
+		nd6_prefix_ref(pr);
+	ND6_RUNLOCK();
 	in6_purgeaddr(&ia->ia_ifa);
-	if (pr != NULL && pr->ndpr_addrcnt == 0) {
-		ND6_WLOCK();
-		nd6_prefix_unlink(pr, NULL);
-		ND6_WUNLOCK();
+	if (pr == NULL)
+		return;
+
+	ND6_WLOCK();
+	remove = nd6_prefix_try_unlink(pr, NULL);
+	ND6_WUNLOCK();
+	if (remove)
 		nd6_prefix_del(pr);
-	}
+	nd6_prefix_rele(pr);
 }
 
 
