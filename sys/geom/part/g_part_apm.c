@@ -263,7 +263,7 @@ g_part_apm_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 
 	table = (struct g_part_apm_table *)basetable;
 	pp = gpp->gpp_provider;
-	if (pp->sectorsize != 512 ||
+	if ((pp->sectorsize != 512 && pp->sectorsize != 4096) ||
 	    pp->mediasize < (2 + 2 * basetable->gpt_entries) * pp->sectorsize)
 		return (ENOSPC);
 

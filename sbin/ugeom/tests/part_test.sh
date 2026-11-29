@@ -95,6 +95,38 @@ make_part_payload()
 	atf_check -o save:sector head -c 512 payload
 }
 
+atf_test_case apm_round_trip
+apm_round_trip_head()
+{
+	atf_set descr "Create, modify and reopen APM with 512-byte and 4 KiB sectors"
+}
+apm_round_trip_body()
+{
+	local sectorsize
+
+	ugeom_setup
+	printf 'payload through APM\n' > payload
+	for sectorsize in 512 4096; do
+		atf_check truncate -s "$sectorsize" payload
+		atf_check truncate -s 32m "apm-$sectorsize"
+		# A 4 KiB map of this size spans multiple metadata BIOs.
+		atf_check -o ignore "$ugeom" part "apm-$sectorsize" \
+		    -S "$sectorsize" create -n 300 -s APM disk0
+		atf_check -o ignore "$ugeom" part "apm-$sectorsize" \
+		    -S "$sectorsize" add -b 512 -i 300 -s 2 \
+		    -t freebsd-ufs disk0
+		atf_check -o ignore "$ugeom" part "apm-$sectorsize" \
+		    -S "$sectorsize" modify -i 300 -l data disk0
+		atf_check -o match:'disk0s301[[:space:]]+data' \
+		    "$ugeom" part "apm-$sectorsize" -S "$sectorsize" \
+		    show -lp disk0
+		atf_check "$ugeom" stream "apm-$sectorsize" -S "$sectorsize" \
+		    -w -i payload -n "$sectorsize" disk0s301
+		atf_check -o file:payload "$ugeom" stream "apm-$sectorsize" \
+		    -S "$sectorsize" -n "$sectorsize" disk0s301
+	done
+}
+
 atf_test_case mkimg_apm
 mkimg_apm_head()
 {
@@ -103,14 +135,23 @@ mkimg_apm_head()
 }
 mkimg_apm_body()
 {
+	local sectorsize
+
 	ugeom_setup
 	make_part_payload
-	atf_check mkimg -s apm -p freebsd-ufs:=payload -o image
-	atf_check -o match:'disk0[[:space:]]+APM' \
-	    "$ugeom" part image show -p disk0
-	atf_check -o match:'disk0s2[[:space:]]+freebsd-ufs' \
-	    "$ugeom" part image show -p disk0
-	atf_check -o file:sector "$ugeom" stream image -n 512 disk0s2
+	for sectorsize in 512 4096; do
+		atf_check mkimg -S "$sectorsize" -s apm \
+		    -p freebsd-ufs:=payload -o "apm-$sectorsize"
+		atf_check -o match:'disk0[[:space:]]+APM' \
+		    "$ugeom" part "apm-$sectorsize" -S "$sectorsize" \
+		    show -p disk0
+		atf_check -o match:'disk0s2[[:space:]]+freebsd-ufs' \
+		    "$ugeom" part "apm-$sectorsize" -S "$sectorsize" \
+		    show -p disk0
+		atf_check -o save:expected head -c "$sectorsize" payload
+		atf_check -o file:expected "$ugeom" stream "apm-$sectorsize" \
+		    -S "$sectorsize" -n "$sectorsize" disk0s2
+	done
 }
 
 atf_test_case mkimg_mbr_bsd
@@ -181,6 +222,7 @@ atf_init_test_cases()
 	atf_add_test_case gpt_write_policy
 	atf_add_test_case gpt_read_only_image
 	atf_add_test_case bsd64_round_trip
+	atf_add_test_case apm_round_trip
 	atf_add_test_case mkimg_apm
 	atf_add_test_case mkimg_mbr_bsd
 	atf_add_test_case mkimg_mbr_ebr
