@@ -20,6 +20,12 @@
 #define	VHDX_LOG_SECTOR	4096
 #define	VHDX_LOG_ENTRY	(2 * VHDX_LOG_SECTOR)
 
+enum vhdx_write_guid {
+	VHDX_FILE_WRITE_GUID = 1,
+	VHDX_DATA_WRITE_GUID,
+	VHDX_LOG_GUID,
+};
+
 static const uint8_t vhdx_zero_guid[16];
 
 struct vhdx_region {
@@ -128,6 +134,7 @@ vhdx_header(struct vdisk_image *image, uint8_t *buf)
 		    g_vdisk_range(log_offset, log_length, image->backing_size);
 		if (clean) {
 			image->u.vhdx.header_offset = i * VHDX_K64;
+			image->u.vhdx.header_sequence = seq;
 			image->u.vhdx.log_offset = log_offset;
 			image->u.vhdx.log_length = log_length;
 			memcpy(image->u.vhdx.log_guid, buf + 48,
@@ -441,12 +448,26 @@ g_vdisk_map_vhdx(const struct vdisk_image *image, uint64_t off,
 }
 
 static void
-vhdx_new_guid(uint8_t *guid)
+vhdx_new_guid(const struct vdisk_image *image, uint8_t *guid,
+    enum vhdx_write_guid kind)
 {
+	uint64_t seq;
 
-	arc4rand(guid, 16, 0);
-	guid[7] = (guid[7] & 0x0f) | 0x40;
-	guid[8] = (guid[8] & 0x3f) | 0x80;
+	if (!image->testmode) {
+		arc4rand(guid, 16, 0);
+		guid[7] = (guid[7] & 0x0f) | 0x40;
+		guid[8] = (guid[8] & 0x3f) | 0x80;
+		return;
+	}
+
+	/* Encode the current header's sequence number and the GUID's role. */
+	seq = image->u.vhdx.header_sequence;
+	memset(guid, 0, 16);
+	be32enc(guid, seq >> 32);
+	be32enc(guid + 12, seq);
+	guid[7] = 0x80;
+	guid[8] = 0x80;
+	guid[9] = kind;
 }
 
 static int
@@ -468,8 +489,8 @@ vhdx_update_header(struct vdisk_image *image, const uint8_t *guid,
 		goto out;
 	}
 	if (!image->u.vhdx.started_write) {
-		vhdx_new_guid(buf + 16);
-		vhdx_new_guid(buf + 32);
+		vhdx_new_guid(image, buf + 16, VHDX_FILE_WRITE_GUID);
+		vhdx_new_guid(image, buf + 32, VHDX_DATA_WRITE_GUID);
 	}
 	memcpy(buf + 48, guid, 16);
 	le64enc(buf + 72, log);
@@ -482,6 +503,7 @@ vhdx_update_header(struct vdisk_image *image, const uint8_t *guid,
 		error = g_io_flush(image->consumer);
 	if (error == 0) {
 		image->u.vhdx.header_offset = pos;
+		image->u.vhdx.header_sequence = seq + 1;
 		image->u.vhdx.started_write = true;
 	}
 out:
@@ -559,7 +581,7 @@ vhdx_commit_bat(struct vdisk_image *image, uint64_t bat, uint64_t base)
 	 * its GUID and location together so the log always has a recoverable
 	 * sequence, even before the pending BAT sector reaches disk.
 	 */
-	vhdx_new_guid(guid);
+	vhdx_new_guid(image, guid, VHDX_LOG_GUID);
 	vhdx_log_entry(image, buf, VHDX_LOG_SECTOR, 1, 0, guid);
 	le32enc(buf + 4, ~calculate_crc32c(~0U, buf, VHDX_LOG_SECTOR));
 	error = g_write_data(image->consumer, log, buf, VHDX_LOG_SECTOR);

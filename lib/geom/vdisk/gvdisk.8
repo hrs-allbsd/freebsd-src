@@ -79,7 +79,9 @@ For reproducible tests,
 .Fl y
 uses fixed identifiers in the VHDX headers and metadata.
 Images created with this option share a virtual disk ID.
-Subsequent write sessions generate new write GUIDs as usual.
+Use
+.Cm attach Fl y
+for reproducible write tests.
 .It Cm vmdk
 Create a monolithic sparse VMDK with 64 KiB grains.
 A 64 MiB virtual disk needs a 64 KiB backing provider.
@@ -189,9 +191,15 @@ For a writable monolithic sparse VMDK,
 .Cm attach Fl y
 increments the existing CID on the first modification.
 It skips the value reserved for an absent parent.
-Use this option with identical initial images and write sequences to
-produce reproducible test images.
 To attach an image read-only, use a read-only backing provider.
+.Pp
+On a writable standalone VHDX,
+.Cm attach Fl y
+derives the file, data, and log write GUIDs from the current header
+sequence number and the role of each GUID.
+For VHDX and monolithic sparse VMDK, use this option with identical
+initial images and write sequences to produce reproducible test images.
+Without this option, write GUIDs and content IDs are generated randomly.
 .Pp
 VHDX reports the logical sector size recorded in its metadata.
 It also exposes the virtual physical sector size as the stripe size,

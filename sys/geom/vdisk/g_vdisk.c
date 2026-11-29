@@ -516,7 +516,7 @@ enum g_vdisk_access_mode {
 
 static int
 g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
-    enum g_vdisk_access_mode mode, u_int sectorsize, bool testmode)
+    enum g_vdisk_access_mode mode, u_int sectorsize, uint32_t testmode_version)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
@@ -561,11 +561,19 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 		else
 			sc->image.sectorsize = sectorsize;
 	}
-	if (error == 0 && testmode) {
-		if (sc->image.format != VDISK_VMDK || !sc->image.u.vmdk.writable)
+	if (error == 0 && testmode_version != 0) {
+		switch (sc->image.format) {
+		case VDISK_VHDX:
+			if (testmode_version < G_VDISK_VERSION_VHDX_ATTACH_TESTMODE)
+				error = EOPNOTSUPP;
+			break;
+		case VDISK_VMDK:
+			break;
+		default:
 			error = EOPNOTSUPP;
-		else
-			sc->image.u.vmdk.testmode = true;
+			break;
+		}
+		sc->image.testmode = error == 0;
 	}
 	if (error == 0 && sc->image.format != VDISK_VHDF)
 		error = g_vdisk_create_worker(sc, backing->name);
@@ -578,7 +586,7 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	    (sc->image.format == VDISK_VHDX && sc->image.u.vhdx.writable) ||
 	    (sc->image.format == VDISK_VMDK && sc->image.u.vmdk.writable)));
 	dw = 0;
-	/* Honor the explicit write request from older utilities. */
+	/* Check write access for test mode and legacy explicit requests. */
 	if (error == 0 && mode == VDISK_ACCESS_WRITE && !canwrite)
 		error = EOPNOTSUPP;
 	if (error == 0 && mode == VDISK_ACCESS_WRITE) {
@@ -753,7 +761,7 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 			return;
 		error = g_vdisk_attach(mp, pp, mode,
 		    sectorsize != NULL ? *sectorsize : 0,
-		    testmode != NULL && *testmode != 0);
+		    testmode != NULL && *testmode != 0 ? *version : 0);
 		if (error != 0)
 			gctl_error(req, "Cannot attach virtual disk image (error %d).",
 			    error);

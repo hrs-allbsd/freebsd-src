@@ -458,7 +458,7 @@ g_vdisk_write_vmdk(struct vdisk_image *image, uint64_t off, void *src,
 		error = vmdk_set_unclean(image, 1);
 		if (error != 0)
 			return (error);
-		if (image->u.vmdk.testmode) {
+		if (image->testmode) {
 			cid = image->u.vmdk.cid + 1;
 			/* Skip the value reserved for a missing parent. */
 			if (cid == UINT32_MAX)

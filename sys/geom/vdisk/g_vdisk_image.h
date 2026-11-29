@@ -16,6 +16,7 @@ struct vdisk_image {
 	uint64_t		backing_size;
 	uint64_t		size;
 	u_int			sectorsize;
+	bool			testmode;
 	union {
 		struct {
 			uint64_t bat;
@@ -42,6 +43,7 @@ struct vdisk_image {
 			uint64_t log_offset;
 			uint64_t scratch_log_offset;
 			uint64_t header_offset;
+			uint64_t header_sequence;
 			uint64_t bat_length;
 			uint64_t replay_offset;
 			uint8_t log_guid[16];
@@ -59,7 +61,6 @@ struct vdisk_image {
 			uint64_t rgd;
 			uint64_t cid_offset;
 			uint32_t cid;
-			bool testmode;
 			bool writable;
 			bool started_write;
 			bool failed;

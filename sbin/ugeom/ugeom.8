@@ -203,8 +203,9 @@ with
 or
 .Cm vmdk
 to create reproducible empty test images with fixed identifiers.
-Later write sessions generate new VHDX write GUIDs or a new VMDK
-content ID.
+Use the stream layer option
+.Cm vdisk Fl y
+to make subsequent writes reproducible as well.
 For
 .Cm vhd
 and
@@ -341,12 +342,13 @@ to a growing format requires a writable backing provider that supports
 growth, such as a regular file exposed directly as
 .Pa disk0 .
 The virtual disk keeps its advertised capacity when the file grows.
-For reproducible writes to a monolithic sparse VMDK, use
+For reproducible writes to a standalone VHDX or monolithic sparse
+VMDK, use
 .Cm vdisk Fl y
 with
 .Cm stream Fl w .
-The first modification increments the existing CID instead of generating
-a random CID.
+VHDX derives its write and log GUIDs from the header sequence number.
+VMDK increments the existing content ID on the first modification.
 .It Cm inspect Op Fl -libxo Ar options
 Display the final provider's name, media size, and sector size on
 standard output.

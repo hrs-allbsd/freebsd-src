@@ -495,6 +495,51 @@ create_vhdx_reproducible_body()
 	atf_check test ! -e invalid
 }
 
+atf_test_case write_vhdx_reproducible
+write_vhdx_reproducible_head()
+{
+	atf_set descr "Populate byte-identical VHDX images in test mode"
+	atf_set require.user unprivileged
+}
+write_vhdx_reproducible_body()
+{
+	local image boundary
+
+	ugeom_setup
+	boundary=$((16 * 1024 * 1024 - 512))
+	atf_check truncate -s 512 zero
+	printf X > payload
+	atf_check truncate -s 512 payload
+	printf Y >> payload
+	atf_check truncate -s 1024 payload
+	printf Z > overwrite
+	atf_check truncate -s 512 overwrite
+	for image in one.vhdx two.vhdx; do
+		atf_check "$ugeom" vdisk "$image" create -f vhdx -s 48M -y
+		atf_check cp "$image" blank
+		atf_check "$ugeom" stream "$image" -w -i zero -n 512 \
+		    disk0 vdisk -y
+		atf_check cmp blank "$image"
+
+		# Allocate two blocks in one attachment, using the log twice.
+		atf_check "$ugeom" stream "$image" -w -i payload \
+		    -O "$boundary" -n 1024 disk0 vdisk -y
+		atf_check -o file:payload "$ugeom" stream "$image" \
+		    -O "$boundary" -n 1024 disk0 vdisk
+		# Overwrite allocated data after reattach, without a BAT update.
+		atf_check "$ugeom" stream "$image" -w -i overwrite \
+		    -O "$boundary" -n 512 disk0 vdisk -y
+		atf_check -o file:overwrite "$ugeom" stream "$image" \
+		    -O "$boundary" -n 512 disk0 vdisk
+		# Reattach and allocate one more block.
+		atf_check "$ugeom" stream "$image" -w -i payload -O 33554432 \
+		    -n 1024 disk0 vdisk -y
+		atf_check -o file:payload "$ugeom" stream "$image" \
+		    -O 33554432 -n 1024 disk0 vdisk
+	done
+	atf_check cmp one.vhdx two.vhdx
+}
+
 atf_test_case vhdx_zero_write
 vhdx_zero_write_head()
 {
@@ -808,6 +853,7 @@ atf_init_test_cases()
 	atf_add_test_case create_vhdx
 	atf_add_test_case create_vhdx_sectors
 	atf_add_test_case create_vhdx_reproducible
+	atf_add_test_case write_vhdx_reproducible
 	atf_add_test_case vhdx_zero_write
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
