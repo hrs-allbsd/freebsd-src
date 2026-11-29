@@ -22,10 +22,13 @@ struct g_command PUBSYM(class_commands)[] = {
 	{ "create", G_FLAG_LOADKLD | G_FLAG_WRITE, NULL, {
 		{ 'f', "format", NULL, G_TYPE_STRING },
 		{ 's', "size", NULL, G_TYPE_NUMBER },
+		{ 'S', "sectorsize", G_VAL_OPTIONAL, G_TYPE_NUMBER },
+		{ 'P', "physsectorsize", G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 't', "timestamp", G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'U', "uuid", G_VAL_OPTIONAL, G_TYPE_STRING },
 		G_OPT_SENTINEL
-	    }, "-f format -s size [-t timestamp] [-U uuid] provider" },
+	    }, "-f format -s size [-S sectorsize] [-P physical-sector-size] "
+	        "[-t timestamp] [-U uuid] provider" },
 	{ "detach", 0, NULL, G_NULL_OPTS, "provider" },
 	G_CMD_SENTINEL
 };

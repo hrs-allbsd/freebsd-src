@@ -642,8 +642,8 @@ g_vdisk_check_blank(struct g_consumer *cp, uint64_t backing_size)
 
 static int
 g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
-    enum vdisk_format format, const intmax_t *timestamp,
-    const struct uuid *uuid)
+    enum vdisk_format format, uint64_t backing_size, uint32_t logical,
+    uint32_t physical, const intmax_t *timestamp, const struct uuid *uuid)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
@@ -657,14 +657,14 @@ g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
 		error = g_access(cp, 1, 1, 1);
 		if (error == 0) {
 			g_topology_unlock();
-			error = g_vdisk_check_blank(cp,
-			    g_vdisk_create_size(size, format));
+			error = g_vdisk_check_blank(cp, backing_size);
 			if (error == 0) {
 				if (format == VDISK_QCOW || format == VDISK_QCOW2)
 					error = g_vdisk_create_qcow(cp, size,
 					    format == VDISK_QCOW2);
 				else if (format == VDISK_VHDX)
-					error = g_vdisk_create_vhdx(cp, size);
+					error = g_vdisk_create_vhdx(cp, size,
+					    logical, physical);
 				else if (format == VDISK_VMDK)
 					error = g_vdisk_create_vmdk(cp, size);
 				else
@@ -689,20 +689,17 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 	struct uuid uuid, nil_uuid = { 0 };
 	const int *nargs, *writable;
 	const char *format, *uuid_text;
-	const intmax_t *size, *sectorsize, *timestamp;
+	const intmax_t *size, *sectorsize, *physsectorsize, *timestamp;
+	intmax_t logical, physical;
 	const uint32_t *version;
 	enum g_vdisk_access_mode mode;
 	uint64_t backing_size;
 	enum vdisk_format create_format;
-	int error, len, timestamp_len;
+	int error, len, logical_len, physical_len, timestamp_len;
 
 	g_topology_assert();
 	version = gctl_get_paraml(req, "version", sizeof(*version));
-	if (version == NULL || (*version != G_VDISK_VERSION &&
-	    *version != G_VDISK_VERSION_SECTORSIZE &&
-	    *version != G_VDISK_VERSION_AUTO &&
-	    *version != G_VDISK_VERSION_WRITEOPT &&
-	    *version != G_VDISK_VERSION_READONLY)) {
+	if (version == NULL || *version > G_VDISK_VERSION) {
 		gctl_error(req, "Userland and kernel VDISK versions differ.");
 		return;
 	}
@@ -752,10 +749,34 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 			gctl_error(req, "Invalid virtual disk capacity.");
 			return;
 		}
+		sectorsize = gctl_get_param(req, "sectorsize", &logical_len);
+		physsectorsize = gctl_get_param(req, "physsectorsize", &physical_len);
+		if ((sectorsize != NULL || physsectorsize != NULL) &&
+		    (*version < G_VDISK_VERSION || create_format != VDISK_VHDX)) {
+			gctl_error(req, "Sector size options require VHDX creation.");
+			return;
+		}
+		if ((sectorsize != NULL && logical_len != sizeof(*sectorsize)) ||
+		    (physsectorsize != NULL && physical_len != sizeof(*physsectorsize))) {
+			gctl_error(req, "Invalid VHDX sector size parameters.");
+			return;
+		}
+		logical = sectorsize != NULL ? *sectorsize : VDISK_BACKING_SECTOR;
+		physical = physsectorsize != NULL ? *physsectorsize : logical;
+		if (!g_vdisk_vhdx_sectors(logical, physical)) {
+			gctl_error(req, "Use 512 or 4096 bytes for VHDX sector sizes "
+			    "with physical at least logical.");
+			return;
+		}
+		if (*size % logical != 0) {
+			gctl_error(req, "Virtual disk capacity must be a multiple "
+			    "of the logical sector size.");
+			return;
+		}
 		timestamp = gctl_get_param(req, "timestamp", &timestamp_len);
 		uuid_text = gctl_get_param(req, "uuid", &len);
 		if ((timestamp != NULL || uuid_text != NULL) &&
-		    (*version != G_VDISK_VERSION ||
+		    (*version < G_VDISK_VERSION_VHD_METADATA ||
 		    (create_format != VDISK_VHD && create_format != VDISK_VHDF))) {
 			gctl_error(req, "Timestamp and UUID require VHD creation.");
 			return;
@@ -788,15 +809,15 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 			gctl_error(req, "Creation requires a direct file backing.");
 			return;
 		}
-		backing_size = g_vdisk_create_size(*size, create_format);
+		backing_size = g_vdisk_create_size(*size, create_format, logical);
 		if (pp->sectorsize != VDISK_BACKING_SECTOR ||
 		    pp->mediasize != (off_t)backing_size) {
 			gctl_error(req, "Backing provider needs 512-byte sectors and "
 			    "%ju bytes.", (uintmax_t)backing_size);
 			return;
 		}
-		error = g_vdisk_create(mp, pp, *size, create_format, timestamp,
-		    uuid_text != NULL ? &uuid : NULL);
+		error = g_vdisk_create(mp, pp, *size, create_format, backing_size,
+		    logical, physical, timestamp, uuid_text != NULL ? &uuid : NULL);
 		if (error == EEXIST)
 			gctl_error(req, "Backing provider is not zero-filled.");
 		else if (error != 0)

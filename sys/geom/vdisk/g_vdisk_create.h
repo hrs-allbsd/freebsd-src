@@ -75,14 +75,22 @@ g_vdisk_create_format(const char *name, enum vdisk_format *format)
 	return (true);
 }
 
+static inline bool
+g_vdisk_vhdx_sectors(intmax_t logical, intmax_t physical)
+{
+
+	return ((logical == 512 || logical == 4096) &&
+	    (physical == 512 || physical == 4096) && physical >= logical);
+}
+
 static inline uint64_t
-g_vdisk_create_size(uint64_t size, enum vdisk_format format)
+g_vdisk_create_size(uint64_t size, enum vdisk_format format, uint32_t logical)
 {
 
 	if (format == VDISK_QCOW || format == VDISK_QCOW2)
 		return (qcow_create_layout(size, format == VDISK_QCOW2).size);
 	if (format == VDISK_VHDX)
-		return (VHDX_BAT_OFFSET + vhdx_bat_size(size, 512));
+		return (VHDX_BAT_OFFSET + vhdx_bat_size(size, logical));
 	if (format == VDISK_VMDK)
 		return (vmdk_create_layout(size).overhead * VMDK_SECTOR_SIZE);
 	return (vhd_initial_size(size, format == VDISK_VHD));

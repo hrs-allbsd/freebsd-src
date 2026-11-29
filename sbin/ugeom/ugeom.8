@@ -19,6 +19,8 @@
 .Cm vdisk Ar path Cm create
 .Fl f Ar format
 .Fl s Ar size
+.Op Fl S Ar sectorsize
+.Op Fl P Ar physical-sector-size
 .Op Fl t Ar timestamp
 .Op Fl U Ar uuid
 .Nm
@@ -179,6 +181,18 @@ blocks are allocated.
 Writing only zeros to an unallocated VHD or VHDX block, QCOW or QCOW2
 cluster, or monolithic sparse VMDK grain leaves it unallocated.
 A fixed image includes a 512-byte footer in addition to the virtual disk.
+For
+.Cm vhdx ,
+specify
+.Fl S
+and
+.Fl P
+after
+.Cm create
+to set the virtual logical and physical sector sizes.
+See
+.Xr gvdisk 8
+for the accepted values and defaults.
 For
 .Cm vhd
 and

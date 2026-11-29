@@ -37,7 +37,8 @@ vhdx_create_guid(uint8_t *guid)
 }
 
 int
-g_vdisk_create_vhdx(struct g_consumer *cp, uint64_t size)
+g_vdisk_create_vhdx(struct g_consumer *cp, uint64_t size, uint32_t logical,
+    uint32_t physical)
 {
 	uint8_t *buf;
 	uint8_t data[VDISK_BACKING_SECTOR] = { 0 };
@@ -48,8 +49,7 @@ g_vdisk_create_vhdx(struct g_consumer *cp, uint64_t size)
 	vhdx_create_guid(file_id);
 	vhdx_create_guid(data_id);
 	buf = g_malloc(VHDX_K64, M_WAITOK);
-	vhdx_encode_metadata(buf, data, size, VDISK_BACKING_SECTOR,
-	    VDISK_BACKING_SECTOR, id);
+	vhdx_encode_metadata(buf, data, size, logical, physical, id);
 	error = g_write_data(cp, VHDX_METADATA_OFFSET, buf, VHDX_K64);
 	if (error == 0)
 		error = g_write_data(cp, VHDX_METADATA_OFFSET + VHDX_K64,
@@ -57,8 +57,7 @@ g_vdisk_create_vhdx(struct g_consumer *cp, uint64_t size)
 	if (error != 0)
 		goto out;
 
-	vhdx_encode_regions(buf, vhdx_bat_size(size, VDISK_BACKING_SECTOR),
-	    true);
+	vhdx_encode_regions(buf, vhdx_bat_size(size, logical), true);
 	le32enc(buf + 4, ~calculate_crc32c(~0U, buf, VHDX_K64));
 	for (unsigned i = 3; i <= 4 && error == 0; i++)
 		error = g_write_data(cp, i * VHDX_K64, buf, VHDX_K64);

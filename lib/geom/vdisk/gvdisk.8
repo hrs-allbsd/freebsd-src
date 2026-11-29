@@ -27,6 +27,8 @@ geom_vdisk_load="YES"
 .Cm create
 .Fl f Ar format
 .Fl s Ar size
+.Op Fl S Ar sectorsize
+.Op Fl P Ar physical-sector-size
 .Op Fl t Ar timestamp
 .Op Fl U Ar uuid
 .Ar backing-provider
@@ -56,8 +58,18 @@ For a 64 MiB virtual disk, this is 8192 bytes for QCOW or
 If the backing provider has the wrong size, the command reports the
 required capacity.
 .It Cm vhdx
-Create a dynamically expanding VHDX with 512-byte logical and physical
-sectors and 16 MiB payload blocks.
+Create a dynamically expanding VHDX with 16 MiB payload blocks.
+Use
+.Fl S
+and
+.Fl P
+to specify the virtual logical and physical sector sizes, respectively.
+Each may be 512 or 4096 bytes, and the physical size must be at least
+the logical size.
+The logical size defaults to 512 bytes and the physical size defaults
+to the logical size.
+The virtual disk capacity must be a multiple of the logical sector size.
+The backing provider still uses 512-byte sectors.
 A 64 MiB virtual disk needs a 4 MiB backing provider.
 .It Cm vmdk
 Create a monolithic sparse VMDK with 64 KiB grains.

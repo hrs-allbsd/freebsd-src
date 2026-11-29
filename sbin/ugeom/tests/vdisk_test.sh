@@ -380,6 +380,49 @@ create_vhdx_body()
 	atf_check -o file:initial "$ugeom" stream disk.vhdx disk0 vdisk inspect
 }
 
+atf_test_case create_vhdx_sectors
+create_vhdx_sectors_head()
+{
+	atf_set descr "Create VHDX with the requested virtual sector sizes"
+	atf_set require.user unprivileged
+}
+create_vhdx_sectors_body()
+{
+	local logical physical
+
+	ugeom_setup
+	printf 'VHDX virtual sectors\n' > payload
+	atf_check truncate -s 4096 payload
+	for logical in 512 4096; do
+		physical=4096
+		# For 4Kn, exercise the physical-size default.
+		set --
+		if [ "$logical" -eq 512 ]; then
+			set -- -P "$physical"
+		fi
+		atf_check "$ugeom" vdisk disk.vhdx create -f vhdx -s 8M \
+		    -S "$logical" "$@"
+		atf_check -o save:geometry "$ugeom" stream disk.vhdx disk0 \
+		    vdisk inspect
+		atf_check -o match:"^Sectorsize: $logical$" cat geometry
+		atf_check -o match:"^Stripesize: $physical$" cat geometry
+		atf_check "$ugeom" stream disk.vhdx -w -i payload -O 4096 \
+		    -n 4096 disk0 vdisk
+		atf_check -o file:payload "$ugeom" stream disk.vhdx -O 4096 \
+		    -n 4096 disk0 vdisk
+		atf_check rm disk.vhdx
+	done
+	atf_check -s not-exit:0 -e match:'physical at least logical' \
+	    "$ugeom" vdisk invalid create -f vhdx -s 8M -S 4096 -P 512
+	atf_check -s not-exit:0 -e match:'512 or 4096' \
+	    "$ugeom" vdisk invalid create -f vhdx -s 8M -S 1024
+	atf_check -s not-exit:0 -e match:'multiple of the logical sector size' \
+	    "$ugeom" vdisk invalid create -f vhdx -s 8389120 -S 4096
+	atf_check -s not-exit:0 -e match:'require VHDX creation' \
+	    "$ugeom" vdisk invalid create -f vhd -s 8M -P 4096
+	atf_check test ! -e invalid
+}
+
 atf_test_case vhdx_zero_write
 vhdx_zero_write_head()
 {
@@ -574,6 +617,7 @@ atf_init_test_cases()
 	atf_add_test_case qcow_zero_write
 	atf_add_test_case qcow_4kn
 	atf_add_test_case create_vhdx
+	atf_add_test_case create_vhdx_sectors
 	atf_add_test_case vhdx_zero_write
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
