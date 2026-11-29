@@ -109,9 +109,43 @@ create_vhdf_body()
 	atf_check -o file:footer dd if=disk.vhd bs=512 skip=32768 status=none
 }
 
+atf_test_case create_vhd
+create_vhd_head()
+{
+	atf_set descr "Create and grow a dynamic VHD as an ordinary user"
+	atf_set require.user unprivileged
+	atf_set require.progs "dd stat truncate"
+}
+create_vhd_body()
+{
+	local offset
+
+	ugeom_setup
+	# This offset uses the first BAT entry in the second BAT sector.
+	offset=268435456
+	atf_check "$ugeom" vdisk disk.vhd create -f vhd -s 257M
+	atf_check_equal 3072 "$(stat -f %z disk.vhd)"
+	atf_check truncate -s 512 zero
+	printf 'dynamic VHD allocation\n' >payload
+	atf_check truncate -s 512 payload
+	atf_check -o save:initial "$ugeom" stream disk.vhd disk0 vdisk inspect
+	atf_check -o match:"Mediasize: 269484032" cat initial
+	atf_check -o file:zero "$ugeom" stream disk.vhd -O "$offset" -n 512 \
+	    disk0 vdisk
+	atf_check "$ugeom" stream disk.vhd -w -i payload -O "$offset" -n 512 \
+	    disk0 vdisk
+	atf_check_equal 2100736 "$(stat -f %z disk.vhd)"
+	atf_check -o file:initial "$ugeom" stream disk.vhd disk0 vdisk inspect
+	atf_check -o file:payload "$ugeom" stream disk.vhd -O "$offset" -n 512 \
+	    disk0 vdisk
+	atf_check -o file:zero "$ugeom" stream disk.vhd -O "$((offset + 512))" \
+	    -n 512 disk0 vdisk
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
 	atf_add_test_case stream_vmdk
 	atf_add_test_case create_vhdf
+	atf_add_test_case create_vhd
 }

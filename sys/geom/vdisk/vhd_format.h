@@ -32,6 +32,10 @@
 
 #define	VHD_SECTOR_SIZE		512
 #define	VHD_FOOTER_COOKIE	0x636f6e6563746978ULL
+#define	VHD_HEADER_COOKIE	0x6378737061727365ULL
+#define	VHD_HEADER_SIZE		(2 * VHD_SECTOR_SIZE)
+#define	VHD_BLOCK_SIZE		(4096 * VHD_SECTOR_SIZE)
+#define	VHD_BAT_OFFSET		(VHD_SECTOR_SIZE + VHD_HEADER_SIZE)
 #define	VHD_VERSION_1		0x00010000
 #define	VHD_DISK_TYPE_FIXED	2
 #define	VHD_DISK_TYPE_DYNAMIC	3
@@ -110,6 +114,45 @@ vhd_encode_footer(uint8_t *footer, uint64_t size, uint32_t type,
 	be32enc(footer + 60, type);
 	memcpy(footer + 68, id, 16);
 	be32enc(footer + 64, vhd_checksum(footer, VHD_SECTOR_SIZE));
+}
+
+static inline uint64_t
+vhd_bat_entries(uint64_t size)
+{
+
+	return (size / VHD_BLOCK_SIZE + (size % VHD_BLOCK_SIZE != 0));
+}
+
+static inline uint64_t
+vhd_bat_size(uint64_t entries)
+{
+
+	return ((entries * 4 + VHD_SECTOR_SIZE - 1) &
+	    ~(uint64_t)(VHD_SECTOR_SIZE - 1));
+}
+
+static inline uint64_t
+vhd_initial_size(uint64_t size, bool dynamic)
+{
+
+	if (dynamic)
+		return (VHD_BAT_OFFSET + vhd_bat_size(vhd_bat_entries(size)) +
+		    VHD_SECTOR_SIZE);
+	return (size + VHD_SECTOR_SIZE);
+}
+
+static inline void
+vhd_encode_dynamic_header(uint8_t *header, uint32_t entries)
+{
+
+	memset(header, 0, VHD_HEADER_SIZE);
+	be64enc(header, VHD_HEADER_COOKIE);
+	be64enc(header + 8, UINT64_MAX);
+	be64enc(header + 16, VHD_BAT_OFFSET);
+	be32enc(header + 24, VHD_VERSION_1);
+	be32enc(header + 28, entries);
+	be32enc(header + 32, VHD_BLOCK_SIZE);
+	be32enc(header + 36, vhd_checksum(header, VHD_HEADER_SIZE));
 }
 
 #endif /* _GEOM_VDISK_VHD_FORMAT_H_ */

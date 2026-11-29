@@ -24,7 +24,7 @@ geom_vdisk_load="YES"
 .Ar backing-provider
 .Nm
 .Cm create
-.Fl f Cm vhdf
+.Fl f Cm vhd | vhdf
 .Fl s Ar size
 .Ar backing-provider
 .Nm
@@ -33,16 +33,26 @@ geom_vdisk_load="YES"
 .Sh DESCRIPTION
 The
 .Cm create
-command initializes an empty fixed-size VHD on a writable vnode-backed
+command initializes an empty VHD on a writable vnode-backed
 .Xr md 4
 provider.
-The provider must be zero-filled, have 512-byte sectors, and be exactly
-512 bytes larger than
-.Ar size
-to leave room for the footer.
-The command verifies that every sector of the backing provider is zero.
+The provider must be zero-filled and have 512-byte sectors.
 The virtual disk size must be a positive multiple of 512 bytes and cannot
 exceed 2040 GiB.
+The required initial provider size depends on the format.
+.Bl -tag -width vhdf
+.It Cm vhd
+For a dynamically expanding VHD, reserve 2048 bytes plus four bytes for
+each 2 MiB of virtual disk capacity, rounding up the number of blocks
+and rounding the resulting table size up to a multiple of 512 bytes.
+For example, a 64 MiB virtual disk needs a 2560-byte backing provider.
+.It Cm vhdf
+For a fixed-size VHD, reserve the virtual disk size plus 512 bytes for
+the footer.
+.El
+.Pp
+The command checks that the provider has the required size and that
+every sector is zero.
 Use
 .Cm attach
 after creating the image.
@@ -138,6 +148,14 @@ gpart create -s GPT "${md}.vhd"
 gpart add -t freebsd-ufs -s 8M "${md}.vhd"
 gvdisk detach "${md}.vhd"
 mdconfig -d -u "$md"
+.Ed
+.Pp
+Create a dynamic VHD with a virtual capacity of 64 MiB.
+.Bd -literal -offset indent
+truncate -s 2560 dynamic.vhd
+md=$(mdconfig -a -t vnode -f dynamic.vhd)
+gvdisk create -f vhd -s 64M "$md"
+gvdisk attach "$md"
 .Ed
 .Sh SEE ALSO
 .Xr mkimg 1 ,

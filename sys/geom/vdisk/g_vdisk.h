@@ -4,8 +4,7 @@
 #ifndef _GEOM_VDISK_H_
 #define	_GEOM_VDISK_H_
 
-#define	G_VDISK_VHDF_SECTOR	512
-#define	G_VDISK_VHDF_MAX_SIZE	(2040ULL << 30)
+#define	G_VDISK_VHD_MAX_SIZE	(2040ULL << 30)
 
 #define	G_VDISK_CLASS_NAME	"VDISK"
 #define	G_VDISK_VERSION		2

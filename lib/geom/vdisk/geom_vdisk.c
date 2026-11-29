@@ -20,7 +20,7 @@ struct g_command PUBSYM(class_commands)[] = {
 		{ 'f', "format", NULL, G_TYPE_STRING },
 		{ 's', "size", NULL, G_TYPE_NUMBER },
 		G_OPT_SENTINEL
-	    }, "-f vhdf -s size provider" },
+	    }, "-f {vhd|vhdf} -s size provider" },
 	{ "detach", 0, NULL, G_NULL_OPTS, "provider" },
 	G_CMD_SENTINEL
 };

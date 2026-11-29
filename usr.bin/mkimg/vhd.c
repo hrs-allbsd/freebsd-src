@@ -28,6 +28,7 @@
 
 #include <sys/cdefs.h>
 #include <sys/errno.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -37,10 +38,6 @@
 #include "format.h"
 #include "mkimg.h"
 #include "vhd_format.h"
-
-#ifndef __has_extension
-#define	__has_extension(x)	0
-#endif
 
 /*
  * General notes:
@@ -57,7 +54,6 @@
  * PART 1: Common definitions
  */
 
-#define	VHD_BLOCK_SIZE	(4096 * VHD_SECTOR_SIZE)	/* 2MB blocks */
 #define	VHD_CREATOR_TOOL	0x2a696d67	/* FreeBSD mkimg */
 
 static void
@@ -149,33 +145,6 @@ vhd_make_footer(uint8_t *footer, uint64_t image_size, uint32_t disk_type,
  *	disk footer
  */
 
-struct vhd_dyn_header {
-	uint64_t	cookie;
-#define	VHD_HEADER_COOKIE	0x6378737061727365ULL
-	uint64_t	data_offset;
-	uint64_t	table_offset;
-	uint32_t	version;
-	uint32_t	max_entries;
-	uint32_t	block_size;
-	uint32_t	checksum;
-	mkimg_uuid_t	parent_id;
-	uint32_t	parent_timestamp;
-	char		_reserved1[4];
-	uint16_t	parent_name[256];	/* UTF-16 */
-	struct {
-		uint32_t	code;
-		uint32_t	data_space;
-		uint32_t	data_length;
-		uint32_t	_reserved;
-		uint64_t	data_offset;
-	} parent_locator[8];
-	char		_reserved2[256];
-};
-#if __has_extension(c_static_assert)
-_Static_assert(sizeof(struct vhd_dyn_header) == VHD_SECTOR_SIZE * 2,
-    "Wrong size for header");
-#endif
-
 static int
 vhd_dyn_resize(lba_t imgsz)
 {
@@ -189,7 +158,7 @@ static int
 vhd_dyn_write(int fd)
 {
 	uint8_t footer[VHD_SECTOR_SIZE];
-	struct vhd_dyn_header header;
+	uint8_t header[VHD_HEADER_SIZE];
 	uint64_t imgsz, rawsz;
 	lba_t blk, blkcnt, nblks;
 	uint32_t *bat;
@@ -205,20 +174,12 @@ vhd_dyn_write(int fd)
 	if (sparse_write(fd, footer, sizeof(footer)) < 0)
 		return (errno);
 
-	bat_entries = imgsz / VHD_BLOCK_SIZE;
-	memset(&header, 0, sizeof(header));
-	be64enc(&header.cookie, VHD_HEADER_COOKIE);
-	be64enc(&header.data_offset, ~0ULL);
-	be64enc(&header.table_offset, sizeof(footer) + sizeof(header));
-	be32enc(&header.version, VHD_VERSION_1);
-	be32enc(&header.max_entries, bat_entries);
-	be32enc(&header.block_size, VHD_BLOCK_SIZE);
-	be32enc(&header.checksum, vhd_checksum(&header, sizeof(header)));
-	if (sparse_write(fd, &header, sizeof(header)) < 0)
+	bat_entries = vhd_bat_entries(rawsz);
+	vhd_encode_dynamic_header(header, bat_entries);
+	if (sparse_write(fd, header, sizeof(header)) < 0)
 		return (errno);
 
-	batsz = bat_entries * sizeof(uint32_t);
-	batsz = (batsz + VHD_SECTOR_SIZE - 1) & ~(VHD_SECTOR_SIZE - 1);
+	batsz = vhd_bat_size(bat_entries);
 	bat = malloc(batsz);
 	if (bat == NULL)
 		return (errno);

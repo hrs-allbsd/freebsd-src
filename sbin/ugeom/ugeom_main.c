@@ -2,6 +2,7 @@
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
 #include <sys/param.h>
+#include <sys/endian.h>
 #include <sys/queue.h>
 #include <sys/stat.h>
 
@@ -21,6 +22,7 @@
 #include <libxo/xo.h>
 
 #include <geom/vdisk/g_vdisk.h>
+#include <geom/vdisk/vhd_format.h>
 #include <lib/libugeom/ugeom.h>
 #include "ugeom_cli.h"
 
@@ -29,7 +31,7 @@ usage(void)
 {
 	fprintf(stderr,
 	    "usage: ugeom class path [-S sectorsize] command [args]\n"
-	    "       ugeom vdisk path create -f vhdf -s size\n"
+	    "       ugeom vdisk path create -f {vhd|vhdf} -s size\n"
 	    "       ugeom geom path [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
 	    "                    [-w [-i input] | -o output] [-O offset] [-n bytes]\n"
@@ -92,7 +94,8 @@ open_session(const char *path, bool writable, unsigned int size)
 }
 
 static int
-create_vdisk_image(const char *path, const char *format, intmax_t size)
+create_vdisk_image(const char *path, const char *format, intmax_t size,
+    off_t backing_size)
 {
 	struct gctl_req *req;
 	struct stat st;
@@ -124,7 +127,7 @@ create_vdisk_image(const char *path, const char *format, intmax_t size)
 		error = errno;
 		goto remove_file;
 	}
-	error = ftruncate(fd, size + G_VDISK_VHDF_SECTOR) == -1 ? errno : 0;
+	error = ftruncate(fd, backing_size) == -1 ? errno : 0;
 	if (close(fd) == -1 && error == 0)
 		error = errno;
 	if (error != 0)
@@ -132,7 +135,7 @@ create_vdisk_image(const char *path, const char *format, intmax_t size)
 
 	error = ugeom_load_modules(module_directory());
 	if (error == 0)
-		error = ugeom_open(temporary, true, G_VDISK_VHDF_SECTOR);
+		error = ugeom_open(temporary, true, VHD_SECTOR_SIZE);
 	if (error != 0)
 		goto remove_file;
 
@@ -175,6 +178,7 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 {
 	const char *format;
 	int64_t size;
+	bool dynamic;
 	int ch, error;
 
 	format = NULL;
@@ -187,7 +191,7 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 			break;
 		case 's':
 			if (expand_number(optarg, &size) == -1)
-				errx(1, "invalid fixed VHD capacity: %s", optarg);
+				errx(1, "invalid VHD capacity: %s", optarg);
 			break;
 		default:
 			usage();
@@ -195,14 +199,16 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 	}
 	if (optind != argc || format == NULL)
 		usage();
-	if (strcmp(format, "vhdf") != 0)
+	dynamic = strcmp(format, "vhd") == 0;
+	if (!dynamic && strcmp(format, "vhdf") != 0)
 		errx(1, "unsupported create format: %s", format);
-	if (sector != 0 && sector != G_VDISK_VHDF_SECTOR)
-		errx(1, "fixed VHD requires 512-byte backing sectors");
-	if (size <= 0 || size > (int64_t)G_VDISK_VHDF_MAX_SIZE ||
-	    size % G_VDISK_VHDF_SECTOR != 0)
-		errx(1, "invalid fixed VHD capacity");
-	error = create_vdisk_image(path, format, size);
+	if (sector != 0 && sector != VHD_SECTOR_SIZE)
+		errx(1, "VHD requires 512-byte backing sectors");
+	if (size <= 0 || size > (int64_t)G_VDISK_VHD_MAX_SIZE ||
+	    size % VHD_SECTOR_SIZE != 0)
+		errx(1, "invalid VHD capacity");
+	error = create_vdisk_image(path, format, size,
+	    vhd_initial_size(size, dynamic));
 	if (error != 0)
 		errc(1, error, "%s", path);
 }

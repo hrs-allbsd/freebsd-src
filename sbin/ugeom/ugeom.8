@@ -13,7 +13,7 @@
 .Ar command Op Ar arguments
 .Nm
 .Cm vdisk Ar path Cm create
-.Fl f Cm vhdf
+.Fl f Cm vhd | vhdf
 .Fl s Ar size
 .Nm
 .Cm geom Ar path
@@ -82,11 +82,18 @@ A disk device supplies its sector size.
 .Ss Virtual disk creation
 The
 .Cm vdisk Ar path Cm create
-command creates a blank fixed-size VHD at
+command creates a blank VHD at
 .Ar path .
+Use
+.Fl f Cm vhd
+for a dynamically expanding VHD or
+.Fl f Cm vhdf
+for a fixed-size VHD.
 The virtual disk size must be a positive multiple of 512 bytes and cannot
 exceed 2040 GiB.
-The image file includes a 512-byte footer in addition to the virtual disk.
+A dynamic image initially contains just its metadata and grows when
+unallocated blocks are written.
+A fixed image includes a 512-byte footer in addition to the virtual disk.
 The destination must be a new file on a file system that supports
 hard links.
 Use the
@@ -249,6 +256,12 @@ Create a 32 MiB fixed-size VHD and inspect its virtual disk.
 .Bd -literal -offset indent
 ugeom vdisk disk.vhd create -f vhdf -s 32M
 ugeom stream disk.vhd disk0 vdisk inspect
+.Ed
+.Pp
+Create a dynamic VHD with a virtual capacity of 64 MiB.
+.Bd -literal -offset indent
+ugeom vdisk dynamic.vhd create -f vhd -s 64M
+ugeom stream dynamic.vhd disk0 vdisk inspect
 .Ed
 .Pp
 Inspect a VHDX image and write aligned data to the virtual disk.

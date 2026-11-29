@@ -15,8 +15,6 @@
 #include <geom/geom.h>
 
 #include "g_vdisk_image.h"
-
-#include "g_vdisk.h"
 #include "vhd_format.h"
 
 static bool
@@ -32,8 +30,37 @@ vhd_valid_checksum(const uint8_t *buf, size_t len, size_t field)
 	return (be32dec(buf + field) == ~sum);
 }
 
+static int
+vhd_create_bat(struct g_consumer *cp, uint64_t size)
+{
+	uint8_t header[VHD_HEADER_SIZE];
+	uint8_t *unallocated;
+	uint64_t offset, left;
+	size_t count;
+	int error;
+
+	vhd_encode_dynamic_header(header, vhd_bat_entries(size));
+	error = g_write_data(cp, VHD_SECTOR_SIZE, header, sizeof(header));
+	if (error != 0)
+		return (error);
+
+	left = vhd_bat_size(vhd_bat_entries(size));
+	count = MIN(left, 65536);
+	unallocated = g_malloc(count, M_WAITOK);
+	memset(unallocated, 0xff, count);
+	for (offset = VHD_BAT_OFFSET; left != 0; left -= count,
+	    offset += count) {
+		count = MIN(left, 65536);
+		error = g_write_data(cp, offset, unallocated, count);
+		if (error != 0)
+			break;
+	}
+	g_free(unallocated);
+	return (error);
+}
+
 int
-g_vdisk_create_vhdf(struct g_consumer *cp, uint64_t size)
+g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic)
 {
 	struct vhd_geom geom;
 	uint8_t footer[VHD_SECTOR_SIZE], id[16];
@@ -44,7 +71,7 @@ g_vdisk_create_vhdf(struct g_consumer *cp, uint64_t size)
 	int error;
 
 	/* Verify the entire backing, including the future footer sector. */
-	backing_size = size + VHD_SECTOR_SIZE;
+	backing_size = vhd_initial_size(size, dynamic);
 	zero = g_malloc(65536, M_WAITOK | M_ZERO);
 	for (offset = 0; offset < backing_size; offset += count) {
 		count = MIN(backing_size - offset, 65536);
@@ -71,9 +98,21 @@ g_vdisk_create_vhdf(struct g_consumer *cp, uint64_t size)
 #endif
 	vhd_default_geometry(MIN(size / VHD_SECTOR_SIZE,
 	    UINT64_C(65535) * 16 * 255), &geom);
-	vhd_encode_footer(footer, size, VHD_DISK_TYPE_FIXED, UINT64_MAX,
-	    &geom, now - VHD_EPOCH, 0x76646973, id); /* vdis */
-	error = g_write_data(cp, size, footer, sizeof(footer));
+	vhd_encode_footer(footer, size,
+	    dynamic ? VHD_DISK_TYPE_DYNAMIC : VHD_DISK_TYPE_FIXED,
+	    dynamic ? VHD_SECTOR_SIZE : UINT64_MAX, &geom, now - VHD_EPOCH,
+	    0x76646973, id); /* vdis */
+	if (dynamic) {
+		error = vhd_create_bat(cp, size);
+		if (error == 0)
+			error = g_io_flush(cp);
+		if (error == 0)
+			error = g_write_data(cp, 0, footer, sizeof(footer));
+		if (error != 0)
+			return (error);
+	}
+	error = g_write_data(cp, backing_size - sizeof(footer), footer,
+	    sizeof(footer));
 	if (error == 0)
 		error = g_io_flush(cp);
 	return (error);
@@ -82,7 +121,7 @@ g_vdisk_create_vhdf(struct g_consumer *cp, uint64_t size)
 static int
 vhd_open_dynamic(struct vdisk_image *image, uint64_t offset)
 {
-	uint8_t hdr[1024];
+	uint8_t hdr[VHD_HEADER_SIZE];
 	uint64_t bat, bat_size, end;
 	uint32_t entries, block;
 	int error;
@@ -95,7 +134,7 @@ vhd_open_dynamic(struct vdisk_image *image, uint64_t offset)
 	error = g_vdisk_pread(image, offset, hdr, sizeof(hdr));
 	if (error != 0)
 		return (error);
-	if (memcmp(hdr, "cxsparse", 8) != 0 ||
+	if (be64dec(hdr) != VHD_HEADER_COOKIE ||
 	    be64dec(hdr + 8) != UINT64_MAX ||
 	    be32dec(hdr + 24) != VHD_VERSION_1 ||
 	    !vhd_valid_checksum(hdr, sizeof(hdr), 36))
@@ -107,7 +146,7 @@ vhd_open_dynamic(struct vdisk_image *image, uint64_t offset)
 	if (block < VDISK_BACKING_SECTOR || !powerof2(block) ||
 	    howmany(image->size, block) > entries)
 		return (EINVAL);
-	bat_size = roundup2((uint64_t)entries * 4, VDISK_BACKING_SECTOR);
+	bat_size = vhd_bat_size(entries);
 	if (bat < offset + sizeof(hdr) || bat % VDISK_BACKING_SECTOR != 0 ||
 	    !g_vdisk_range(bat, bat_size, end))
 		return (EINVAL);
