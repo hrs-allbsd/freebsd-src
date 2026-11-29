@@ -39,6 +39,7 @@
 #include <sys/eventhandler.h>
 #include <sys/callout.h>
 #include <sys/lock.h>
+#include <sys/rmlock.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/mutex.h>
@@ -953,6 +954,7 @@ nd6_timer(void *arg)
 {
 	CURVNET_SET((struct vnet *) arg);
 	struct epoch_tracker et;
+	struct rm_priotracker lifetime_tracker;
 	struct nd_prhead prl;
 	struct nd_prefix *pr, *npr;
 	struct ifnet *ifp;
@@ -974,9 +976,28 @@ nd6_timer(void *arg)
 	 */
   addrloop:
 	CK_STAILQ_FOREACH_SAFE(ia6, &V_in6_ifaddrhead, ia_link, nia6) {
-		/* check address lifetime */
-		if (IFA6_IS_INVALID(ia6)) {
+		uint32_t elapsed, pltime, vltime;
+
+		if (!in6_ifa_lifetime_ready(ia6))
+			continue;
+
+		/* Take the timestamp and both lifetimes from one update. */
+		IN6_IFADDR_RLOCK(&lifetime_tracker);
+		if (!in6_ifa_timer_active(ia6)) {
+			IN6_IFADDR_RUNLOCK(&lifetime_tracker);
+			continue;
+		}
+		elapsed = (uint32_t)(time_uptime - ia6->ia6_updatetime);
+		pltime = ia6->ia6_lifetime.ia6t_pltime;
+		vltime = ia6->ia6_lifetime.ia6t_vltime;
+		IN6_IFADDR_RUNLOCK(&lifetime_tracker);
+
+		if (vltime != ND6_INFINITE_LIFETIME && elapsed >= vltime) {
 			bool regen = false;
+
+			/* A lifetime update may have won since the snapshot. */
+			if (!in6_ifa_try_expire(ia6))
+				continue;
 
 			/*
 			 * If the expiring address is temporary, try
@@ -994,11 +1015,11 @@ nd6_timer(void *arg)
 					regen = true;
 			}
 
-			in6_purgeaddr(&ia6->ia_ifa);
+			in6_expire_ifa(ia6);
 
 			if (regen)
 				goto addrloop; /* XXX: see below */
-		} else if (IFA6_IS_DEPRECATED(ia6)) {
+		} else if (pltime != ND6_INFINITE_LIFETIME && elapsed >= pltime) {
 			int oldflags = ia6->ia6_flags;
 
 			ia6->ia6_flags |= IN6_IFF_DEPRECATED;

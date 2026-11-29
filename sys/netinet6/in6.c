@@ -195,6 +195,9 @@ struct in6_addr_event {
 struct in6_addr_storage {
 	struct in6_ifaddr ia;
 	struct in6_addr_event events[2];
+	u_int lifetime_ready;
+	bool removal_claimed;	/* in6_ifaddr_lock */
+	bool linked;		/* in6_ifaddr_lock */
 };
 CTASSERT(offsetof(struct in6_addr_storage, ia) == 0);
 struct in6_addr_events {
@@ -215,6 +218,67 @@ SYSCTL_ULONG(_net_inet6_ip6, OID_AUTO, addr_events_delivered, CTLFLAG_RD,
     &in6_addr_events_delivered, 0, "IPv6 address notifications delivered");
 SYSCTL_ULONG(_net_inet6_ip6, OID_AUTO, addr_events_skipped, CTLFLAG_RD,
     &in6_addr_events_skipped, 0, "Notifications skipped during interface/VNET teardown");
+
+bool
+in6_ifa_lifetime_ready(const struct in6_ifaddr *ia)
+{
+	const struct in6_addr_storage *storage;
+
+	storage = (const struct in6_addr_storage *)ia;
+	return (atomic_load_acq_int(&storage->lifetime_ready) != 0);
+}
+
+void
+in6_ifaddr_timer_set_active(struct ifnet *ifp, bool active)
+{
+
+	IN6_IFADDR_WLOCK();
+	ifp->if_in6_addr_timer_active = active;
+	IN6_IFADDR_WUNLOCK();
+}
+
+bool
+in6_ifa_timer_active(const struct in6_ifaddr *ia)
+{
+	const struct in6_addr_storage *storage;
+	const struct ifnet *ifp;
+
+	NET_EPOCH_ASSERT();
+	IN6_IFADDR_LOCK_ASSERT();
+	storage = (const struct in6_addr_storage *)ia;
+	/* An unlinked address may outlive its interface or a VNET move. */
+	if (!storage->linked)
+		return (false);
+	ifp = ia->ia_ifp;
+	return (ifp->if_in6_addr_timer_active && ifp->if_vnet == curvnet);
+}
+
+bool
+in6_ifa_removal_claimed(const struct in6_ifaddr *ia)
+{
+	const struct in6_addr_storage *storage;
+
+	IN6_IFADDR_WLOCK_ASSERT();
+	storage = (const struct in6_addr_storage *)ia;
+	return (storage->removal_claimed);
+}
+
+/*
+ * The successful caller owns the purge and its DEL notification.
+ * Both callers hold a reference until after the notification is queued.
+ */
+static bool
+in6_ifa_try_claim_removal(struct in6_ifaddr *ia)
+{
+	struct in6_addr_storage *storage;
+
+	IN6_IFADDR_WLOCK_ASSERT();
+	storage = (struct in6_addr_storage *)ia;
+	if (!storage->linked || storage->removal_claimed)
+		return (false);
+	storage->removal_claimed = true;
+	return (true);
+}
 
 static void
 in6_addr_event_worker(void *arg, int pending __unused)
@@ -724,6 +788,13 @@ in6_control_ioctl(u_long cmd, void *data,
 		goto out;
 
 	case SIOCDIFADDR_IN6:
+		IN6_IFADDR_WLOCK();
+		if (!in6_ifa_try_claim_removal(ia)) {
+			IN6_IFADDR_WUNLOCK();
+			error = EADDRNOTAVAIL;
+			goto out;
+		}
+		IN6_IFADDR_WUNLOCK();
 		in6_purgeifaddr(ia);
 		in6_addr_event_notify(ifp, ia, IFADDR_EVENT_DEL);
 		break;
@@ -1167,6 +1238,7 @@ in6_alloc_ifa(struct ifnet *ifp, struct in6_aliasreq *ifra, int flags)
 
 	ifa_ref(&ia->ia_ifa);			/* in6_ifaddrhead */
 	IN6_IFADDR_WLOCK();
+	((struct in6_addr_storage *)ia)->linked = true;
 	CK_STAILQ_INSERT_TAIL(&V_in6_ifaddrhead, ia, ia_link);
 	CK_LIST_INSERT_HEAD(IN6ADDR_HASH(&ia->ia_addr.sin6_addr), ia, ia6_hash);
 	IN6_IFADDR_WUNLOCK();
@@ -1196,6 +1268,11 @@ in6_update_ifa_internal(struct ifnet *ifp, struct in6_aliasreq *ifra,
 {
 	int error;
 
+	IN6_IFADDR_WLOCK();
+	if (in6_ifa_removal_claimed(ia)) {
+		IN6_IFADDR_WUNLOCK();
+		return (EADDRNOTAVAIL);
+	}
 	/* update timestamp */
 	ia->ia6_updatetime = time_uptime;
 
@@ -1218,6 +1295,7 @@ in6_update_ifa_internal(struct ifnet *ifp, struct in6_aliasreq *ifra,
 		ia->ia6_lifetime.ia6t_pltime = 0;
 		ia->ia6_lifetime.ia6t_preferred = time_uptime;
 	}
+	IN6_IFADDR_WUNLOCK();
 
 	/*
 	 * configure address flags.
@@ -1265,6 +1343,7 @@ static int
 in6_broadcast_ifa(struct ifnet *ifp, struct in6_aliasreq *ifra,
     struct in6_ifaddr *ia, int flags)
 {
+	struct in6_addr_storage *storage;
 	struct in6_multi *in6m_sol;
 	int error = 0;
 
@@ -1320,6 +1399,12 @@ in6_broadcast_ifa(struct ifnet *ifp, struct in6_aliasreq *ifra,
 	}
 
 	in6_newaddrmsg(ia, RTM_ADD);
+	/*
+	 * The address is already on the lists.  Allow the ND timer to
+	 * use its lifetimes only after the initial setup has succeeded.
+	 */
+	storage = (struct in6_addr_storage *)ia;
+	atomic_store_rel_int(&storage->lifetime_ready, 1);
 	ifa_free(&ia->ia_ifa);
 	return (error);
 }
@@ -1614,6 +1699,44 @@ in6_purgeaddr(struct ifaddr *ifa)
 }
 
 /*
+ * A successful claim excludes further lifetime updates and returns an
+ * address reference for in6_expire_ifa().
+ */
+bool
+in6_ifa_try_expire(struct in6_ifaddr *ia)
+{
+	struct ifaddr *ifa = &ia->ia_ifa;
+	bool claimed;
+
+	if (!ifa_try_ref(ifa))
+		return (false);
+
+	IN6_IFADDR_WLOCK();
+	claimed = in6_ifa_timer_active(ia) && IFA6_IS_INVALID(ia) &&
+	    in6_ifa_try_claim_removal(ia);
+	IN6_IFADDR_WUNLOCK();
+
+	if (!claimed)
+		ifa_free(ifa);
+	return (claimed);
+}
+
+/*
+ * Consume the expiry reference after queuing the DEL.  The timer's
+ * network epoch protects the interface during this operation.
+ */
+void
+in6_expire_ifa(struct in6_ifaddr *ia)
+{
+	struct ifaddr *ifa = &ia->ia_ifa;
+	struct ifnet *ifp = ifa->ifa_ifp;
+
+	in6_purgeaddr(ifa);
+	in6_addr_event_notify(ifp, ia, IFADDR_EVENT_DEL);
+	ifa_free(ifa);
+}
+
+/*
  * Removes @ia from the corresponding interfaces and unlinks corresponding
  *  prefix if no addresses are using it anymore.
  */
@@ -1660,6 +1783,7 @@ in6_unlink_ifa(struct in6_ifaddr *ia, struct ifnet *ifp)
 	 * cleanup.
 	 */
 	IN6_IFADDR_WLOCK();
+	((struct in6_addr_storage *)ia)->linked = false;
 	CK_STAILQ_REMOVE(&V_in6_ifaddrhead, ia, in6_ifaddr, ia_link);
 	CK_LIST_REMOVE(ia, ia6_hash);
 	IN6_IFADDR_WUNLOCK();

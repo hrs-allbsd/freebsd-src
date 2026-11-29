@@ -906,6 +906,12 @@ void	in6_prepare_ifra(struct in6_aliasreq *, const struct in6_addr *,
 	const struct in6_addr *);
 int	in6_addifaddr(struct ifnet *, struct in6_aliasreq *, struct in6_ifaddr *);
 void	in6_purgeaddr(struct ifaddr *);
+void	in6_expire_ifa(struct in6_ifaddr *);
+bool	in6_ifa_try_expire(struct in6_ifaddr *);
+bool	in6_ifa_timer_active(const struct in6_ifaddr *);
+void	in6_ifaddr_timer_set_active(struct ifnet *, bool);
+bool	in6_ifa_removal_claimed(const struct in6_ifaddr *);
+bool	in6_ifa_lifetime_ready(const struct in6_ifaddr *);
 void	in6_purgeifaddr(struct in6_ifaddr *);
 void	in6_addr_event_destroy(struct ifnet *);
 int	in6if_do_dad(struct ifnet *);

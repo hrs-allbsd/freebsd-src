@@ -928,6 +928,9 @@ if_attach_internal(struct ifnet *ifp, bool vmove)
 	}
 
 	EVENTHANDLER_INVOKE(ifnet_arrival_event, ifp);
+#ifdef INET6
+	in6_ifaddr_timer_set_active(ifp, true);
+#endif
 	if_link_ifnet(ifp);
 	EVENTHANDLER_INVOKE(ifnet_attached_event, ifp);
 	if (IS_DEFAULT_VNET(curvnet))
@@ -1071,6 +1074,10 @@ if_detach_internal(struct ifnet *ifp, bool vmove)
 
 	sx_assert(&ifnet_detach_sxlock, SX_XLOCKED);
 
+#ifdef INET6
+	/* Close the address timer gate before waiting for existing readers. */
+	in6_ifaddr_timer_set_active(ifp, false);
+#endif
 	/*
 	 * At this point we know the interface still was on the ifnet list
 	 * and we removed it so we are in a stable state.

@@ -1550,19 +1550,27 @@ nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
     struct in6_ifaddr *ia6, bool auth)
 {
 	struct in6_addrlifetime lt6_tmp;
+	time_t now;
 	uint32_t remaininglifetime;
 
 	NET_EPOCH_ASSERT();
 
 #define TWOHOUR	(120*60)
+	IN6_IFADDR_WLOCK();
+	if (in6_ifa_removal_claimed(ia6)) {
+		IN6_IFADDR_WUNLOCK();
+		return;
+	}
+	now = time_uptime;
 	lt6_tmp = ia6->ia6_lifetime;
 	if (lt6_tmp.ia6t_vltime == ND6_INFINITE_LIFETIME)
 		remaininglifetime = ND6_INFINITE_LIFETIME;
-	else if (time_uptime - ia6->ia6_updatetime > lt6_tmp.ia6t_vltime)
+	else if (now - ia6->ia6_updatetime > lt6_tmp.ia6t_vltime)
 		/* The case of "invalid" address. We should usually not see this case. */
 		remaininglifetime = 0;
 	else
-		remaininglifetime = lt6_tmp.ia6t_vltime - (time_uptime - ia6->ia6_updatetime);
+		remaininglifetime = lt6_tmp.ia6t_vltime -
+		    (now - ia6->ia6_updatetime);
 
 	/* when not updating, keep the current stored lifetime. */
 	lt6_tmp.ia6t_vltime = remaininglifetime;
@@ -1590,7 +1598,7 @@ nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
 	if ((ia6->ia6_flags & IN6_IFF_TEMPORARY) != 0) {
 		uint32_t maxvltime, maxpltime, vltime;
 
-		vltime = time_uptime - ia6->ia6_createtime + V_ip6_desync_factor;
+		vltime = now - ia6->ia6_createtime + V_ip6_desync_factor;
 		if (V_ip6_temp_valid_lifetime > vltime)
 			maxvltime = V_ip6_temp_valid_lifetime - vltime;
 		else
@@ -1609,7 +1617,8 @@ nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
 			lt6_tmp.ia6t_pltime = maxpltime;
 	}
 	ia6->ia6_lifetime = lt6_tmp;
-	ia6->ia6_updatetime = time_uptime;
+	ia6->ia6_updatetime = now;
+	IN6_IFADDR_WUNLOCK();
 }
 
 static void
