@@ -142,6 +142,44 @@ create_vhd_body()
 	    -n 512 disk0 vdisk
 }
 
+atf_test_case create_vhd_metadata
+create_vhd_metadata_head()
+{
+	atf_set descr "Create reproducible VHD images with explicit footer metadata"
+	atf_set require.user unprivileged
+	atf_set require.progs "cmp hexdump tail"
+}
+create_vhd_metadata_body()
+{
+	local format id
+
+	ugeom_setup
+	id=01234567-89ab-4cde-8123-456789abcdef
+	for format in vhdf vhd; do
+		atf_check "$ugeom" vdisk "one.$format" create -f "$format" \
+		    -s 8M -t 946684801 -U "$id"
+		atf_check "$ugeom" vdisk "two.$format" create -f "$format" \
+		    -s 8M -t 946684801 -U "$id"
+		atf_check cmp "one.$format" "two.$format"
+		atf_check -o save:footer tail -c 512 "one.$format"
+		atf_check -o inline:00000001 hexdump -v -s 24 -n 4 \
+		    -e '1/1 "%02x"' footer
+		atf_check -o inline:0123456789ab4cde8123456789abcdef \
+		    hexdump -v -s 68 -n 16 -e '1/1 "%02x"' footer
+		atf_check -o match:'^Mediasize: 8388608$' "$ugeom" stream \
+		    "one.$format" disk0 vdisk inspect
+	done
+	atf_check -s not-exit:0 -e match:'outside the VHD range' \
+	    "$ugeom" vdisk invalid create -f vhdf -s 8M -t 946684799
+	atf_check -s not-exit:0 -e match:'outside the VHD range' \
+	    "$ugeom" vdisk invalid create -f vhd -s 8M -t 5241652096
+	atf_check -s not-exit:0 -e match:'non-zero UUID' "$ugeom" vdisk invalid \
+	    create -f vhd -s 8M -U 00000000-0000-0000-0000-000000000000
+	atf_check -s not-exit:0 -e match:'require VHD creation' \
+	    "$ugeom" vdisk invalid create -f qcow2 -s 8M -U "$id"
+	atf_check test ! -e invalid
+}
+
 atf_test_case create_qcow
 create_qcow_head()
 {
@@ -350,6 +388,7 @@ atf_init_test_cases()
 	atf_add_test_case stream_vmdk
 	atf_add_test_case create_vhdf
 	atf_add_test_case create_vhd
+	atf_add_test_case create_vhd_metadata
 	atf_add_test_case create_qcow
 	atf_add_test_case qcow_4kn
 	atf_add_test_case create_vhdx

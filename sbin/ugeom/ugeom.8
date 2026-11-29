@@ -19,6 +19,8 @@
 .Cm vdisk Ar path Cm create
 .Fl f Ar format
 .Fl s Ar size
+.Op Fl t Ar timestamp
+.Op Fl U Ar uuid
 .Nm
 .Cm geom Ar path
 .Op Fl E
@@ -174,6 +176,17 @@ exceed 2040 GiB.
 A dynamic image initially contains just its metadata and grows when
 unallocated blocks are written.
 A fixed image includes a 512-byte footer in addition to the virtual disk.
+For
+.Cm vhd
+and
+.Cm vhdf ,
+.Fl t Ar timestamp
+sets the footer timestamp in seconds since the Unix epoch and
+.Fl U Ar uuid
+sets the VHD identifier.
+See
+.Xr gvdisk 8
+for the accepted values.
 The destination must be a new file on a file system that supports
 hard links.
 Use the

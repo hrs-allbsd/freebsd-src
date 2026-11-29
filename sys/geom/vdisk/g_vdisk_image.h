@@ -8,6 +8,8 @@
 
 #define	VDISK_BACKING_SECTOR	512
 
+struct uuid;
+
 struct vdisk_image {
 	struct g_consumer	*consumer;
 	enum vdisk_format	format;
@@ -77,7 +79,8 @@ int	g_vdisk_update(const struct vdisk_image *, uint64_t, const void *,
 	    size_t);
 int	g_vdisk_append(struct vdisk_image *, uint64_t, uint64_t, uint64_t,
 	    uint64_t *);
-int	g_vdisk_create_vhd(struct g_consumer *, uint64_t, bool);
+int	g_vdisk_create_vhd(struct g_consumer *, uint64_t, bool,
+	    const intmax_t *, const struct uuid *);
 int	g_vdisk_open_vhd(struct vdisk_image *);
 int	g_vdisk_write_vhd(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);

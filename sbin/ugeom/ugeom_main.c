@@ -32,6 +32,7 @@ usage(void)
 	fprintf(stderr,
 	    "usage: ugeom class path [image-options] command [args]\n"
 	    "       ugeom vdisk path create -f format -s size\n"
+	    "                    [-t timestamp] [-U uuid]\n"
 	    "       ugeom geom path [image-options] {-t|-p provider}\n"
 	    "       ugeom stream path [image-options]\n"
 	    "                    [-w [-i input] | [-f vmdks] [-o output]]\n"
@@ -112,7 +113,7 @@ open_session(const char *path, bool writable,
 
 static int
 create_vdisk_image(const char *path, const char *format, intmax_t size,
-    off_t backing_size)
+    off_t backing_size, const intmax_t *timestamp, const char *uuid)
 {
 	struct gctl_req *req;
 	struct stat st;
@@ -167,6 +168,11 @@ create_vdisk_image(const char *path, const char *format, intmax_t size,
 		gctl_ro_param(req, "arg0", -1, "disk0");
 		gctl_ro_param(req, "format", -1, format);
 		gctl_ro_param(req, "size", sizeof(size), &size);
+		if (timestamp != NULL)
+			gctl_ro_param(req, "timestamp", sizeof(*timestamp),
+			    timestamp);
+		if (uuid != NULL)
+			gctl_ro_param(req, "uuid", -1, uuid);
 		message = gctl_issue(req);
 		if (message != NULL) {
 			warnx("%s", message);
@@ -193,15 +199,18 @@ out:
 static void
 create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 {
-	const char *format;
-	int64_t size;
+	const char *format, *uuid;
+	const intmax_t *timestamp;
+	intmax_t timestamp_value;
+	int64_t size, seconds;
 	enum vdisk_format create_format;
 	int ch, error;
 
-	format = NULL;
+	format = uuid = NULL;
+	timestamp = NULL;
 	size = 0;
 	optind = optreset = 1;
-	while ((ch = getopt(argc, argv, "+f:s:")) != -1) {
+	while ((ch = getopt(argc, argv, "+f:s:t:U:")) != -1) {
 		switch (ch) {
 		case 'f':
 			format = optarg;
@@ -209,6 +218,15 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 		case 's':
 			if (expand_number(optarg, &size) == -1)
 				errx(1, "invalid virtual disk capacity: %s", optarg);
+			break;
+		case 't':
+			if (expand_number(optarg, &seconds) == -1)
+				errx(1, "invalid VHD timestamp: %s", optarg);
+			timestamp_value = seconds;
+			timestamp = &timestamp_value;
+			break;
+		case 'U':
+			uuid = optarg;
 			break;
 		default:
 			usage();
@@ -224,7 +242,7 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 	    size % VHD_SECTOR_SIZE != 0)
 		errx(1, "invalid virtual disk capacity");
 	error = create_vdisk_image(path, format, size,
-	    g_vdisk_create_size(size, create_format));
+	    g_vdisk_create_size(size, create_format), timestamp, uuid);
 	if (error != 0)
 		errc(1, error, "%s", path);
 }

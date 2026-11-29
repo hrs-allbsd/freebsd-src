@@ -197,6 +197,7 @@ int	parse_uuid(const char *, struct uuid *);
 int	snprintf_uuid(char *, size_t, struct uuid *);
 int	sbuf_printf_uuid(struct sbuf *, struct uuid *);
 void	be_uuid_dec(const void *, struct uuid *);
+void	be_uuid_enc(void *, const struct uuid *);
 void	le_uuid_dec(const void *, struct uuid *);
 void	le_uuid_enc(void *, const struct uuid *);
 

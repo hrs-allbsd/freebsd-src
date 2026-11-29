@@ -232,6 +232,19 @@ be_uuid_dec(const void *buffer, struct uuid *id)
 }
 
 void
+be_uuid_enc(void *buffer, const struct uuid *id)
+{
+	uint8_t *p = buffer;
+
+	be32enc(p, id->time_low);
+	be16enc(p + 4, id->time_mid);
+	be16enc(p + 6, id->time_hi_and_version);
+	p[8] = id->clock_seq_hi_and_reserved;
+	p[9] = id->clock_seq_low;
+	memcpy(p + 10, id->node, sizeof(id->node));
+}
+
+void
 le_uuid_dec(const void *buffer, struct uuid *id)
 {
 	const uint8_t *p = buffer;

@@ -27,6 +27,8 @@ geom_vdisk_load="YES"
 .Cm create
 .Fl f Ar format
 .Fl s Ar size
+.Op Fl t Ar timestamp
+.Op Fl U Ar uuid
 .Ar backing-provider
 .Nm
 .Cm detach
@@ -67,6 +69,14 @@ the footer.
 .Pp
 The command checks that the provider has the required size and that
 every sector is zero.
+For fixed or dynamic VHD images,
+.Fl t Ar timestamp
+sets the footer timestamp in seconds since the Unix epoch.
+The supported range is 946684800 through 5241652095.
+The
+.Fl U Ar uuid
+option sets the VHD identifier to a non-zero UUID.
+By default, the current time and a generated UUID are used.
 Use
 .Cm attach
 after creating the image.

@@ -7,6 +7,7 @@
 #include <sys/malloc.h>
 #include <sys/systm.h>
 #include <sys/time.h>
+#include <sys/uuid.h>
 #else
 #include <time.h>
 #include <ugeom_compat.h>
@@ -60,23 +61,31 @@ vhd_create_bat(struct g_consumer *cp, uint64_t size)
 }
 
 int
-g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic)
+g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic,
+    const intmax_t *timestamp, const struct uuid *uuid)
 {
 	struct vhd_geom geom;
 	uint8_t footer[VHD_SECTOR_SIZE], id[16];
 	uint64_t backing_size;
-	time_t now;
+	intmax_t now;
 	int error;
 
 	backing_size = vhd_initial_size(size, dynamic);
 
-	arc4random_buf(id, sizeof(id));
-	id[6] = (id[6] & 0x0f) | 0x40;
-	id[8] = (id[8] & 0x3f) | 0x80;
+	if (uuid != NULL) {
+		be_uuid_enc(id, uuid);
+	} else {
+		arc4random_buf(id, sizeof(id));
+		id[6] = (id[6] & 0x0f) | 0x40;
+		id[8] = (id[8] & 0x3f) | 0x80;
+	}
+	if (timestamp != NULL)
+		now = *timestamp;
+	else
 #ifdef _KERNEL
-	now = time_second;
+		now = time_second;
 #else
-	now = time(NULL);
+		now = time(NULL);
 #endif
 	vhd_default_geometry(MIN(size / VHD_SECTOR_SIZE,
 	    UINT64_C(65535) * 16 * 255), &geom);
