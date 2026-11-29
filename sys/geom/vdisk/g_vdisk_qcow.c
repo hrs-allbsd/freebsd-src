@@ -13,12 +13,49 @@
 #include <geom/geom.h>
 
 #include "g_vdisk_image.h"
+#include "g_vdisk_create.h"
 
 #define	QCOW_COPIED		(1ULL << 63)
 #define	QCOW1_COMPRESSED	(1ULL << 63)
 #define	QCOW2_COMPRESSED	(1ULL << 62)
 #define	QCOW2_OFFSET_MASK	0x00fffffffffffe00ULL
 #define	QCOW2_ZERO		1
+
+int
+g_vdisk_create_qcow(struct g_consumer *cp, uint64_t size, bool v2)
+{
+	struct qcow_layout layout;
+	uint8_t *buf;
+	int error;
+
+	layout = qcow_create_layout(size, v2);
+	buf = g_malloc(layout.cluster, M_WAITOK | M_ZERO);
+	if (v2) {
+		be64enc(buf, layout.ref_block);
+		error = g_write_data(cp, layout.ref_table, buf, layout.cluster);
+		if (error != 0)
+			goto out;
+		memset(buf, 0, layout.cluster);
+		for (uint64_t i = 0; i < layout.size / layout.cluster; i++)
+			be16enc(buf + i * 2, 1);
+		error = g_write_data(cp, layout.ref_block, buf, layout.cluster);
+		if (error != 0)
+			goto out;
+		error = g_io_flush(cp);
+		if (error != 0)
+			goto out;
+		memset(buf, 0, layout.cluster);
+	}
+	qcow_encode_header(buf, v2 ? QCOW_VERSION_2 : QCOW_VERSION_1,
+	    layout.cluster_bits, size, layout.l1_entries, layout.cluster,
+	    layout.ref_table, layout.ref_clusters);
+	error = g_write_data(cp, 0, buf, layout.cluster);
+	if (error == 0)
+		error = g_io_flush(cp);
+out:
+	g_free(buf);
+	return (error);
+}
 
 int
 g_vdisk_open_qcow(struct vdisk_image *image, const uint8_t *hdr)

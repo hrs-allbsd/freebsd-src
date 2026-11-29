@@ -22,7 +22,7 @@
 #include "g_vdisk.h"
 
 #include "g_vdisk_image.h"
-#include "vhd_format.h"
+#include "g_vdisk_create.h"
 
 struct g_vdisk_softc {
 	struct vdisk_image	image;
@@ -605,8 +605,32 @@ fail:
 }
 
 static int
+g_vdisk_check_blank(struct g_consumer *cp, uint64_t backing_size)
+{
+	uint8_t *buf, *zero;
+	uint64_t offset;
+	size_t count;
+	int error = 0;
+
+	zero = g_malloc(65536, M_WAITOK | M_ZERO);
+	for (offset = 0; offset < backing_size; offset += count) {
+		count = MIN(backing_size - offset, 65536);
+		buf = g_read_data(cp, offset, count, &error);
+		if (buf == NULL)
+			break;
+		if (memcmp(buf, zero, count) != 0)
+			error = EEXIST;
+		g_free(buf);
+		if (error != 0)
+			break;
+	}
+	g_free(zero);
+	return (error);
+}
+
+static int
 g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
-    bool dynamic)
+    enum vdisk_format format)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
@@ -620,7 +644,16 @@ g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
 		error = g_access(cp, 1, 1, 1);
 		if (error == 0) {
 			g_topology_unlock();
-			error = g_vdisk_create_vhd(cp, size, dynamic);
+			error = g_vdisk_check_blank(cp,
+			    g_vdisk_create_size(size, format));
+			if (error == 0) {
+				if (format == VDISK_QCOW || format == VDISK_QCOW2)
+					error = g_vdisk_create_qcow(cp, size,
+					    format == VDISK_QCOW2);
+				else
+					error = g_vdisk_create_vhd(cp, size,
+					    format == VDISK_VHD);
+			}
 			g_topology_lock();
 			g_access(cp, -1, -1, -1);
 		}
@@ -642,7 +675,7 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 	const uint32_t *version;
 	enum g_vdisk_access_mode mode;
 	uint64_t backing_size;
-	bool dynamic;
+	enum vdisk_format create_format;
 	int error;
 
 	g_topology_assert();
@@ -682,14 +715,13 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		size = gctl_get_paraml(req, "size", sizeof(*size));
 		if (format == NULL || size == NULL)
 			return;
-		dynamic = strcmp(format, "vhd") == 0;
-		if (!dynamic && strcmp(format, "vhdf") != 0) {
+		if (!g_vdisk_create_format(format, &create_format)) {
 			gctl_error(req, "Unsupported create format: %s.", format);
 			return;
 		}
-		if (*size <= 0 || *size > (intmax_t)G_VDISK_VHD_MAX_SIZE ||
+		if (*size <= 0 || *size > (intmax_t)G_VDISK_CREATE_MAX_SIZE ||
 		    *size % VDISK_BACKING_SECTOR != 0) {
-			gctl_error(req, "Invalid VHD capacity.");
+			gctl_error(req, "Invalid virtual disk capacity.");
 			return;
 		}
 		pp = gctl_get_provider(req, "arg0");
@@ -708,18 +740,18 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 			gctl_error(req, "Creation requires a direct file backing.");
 			return;
 		}
-		backing_size = vhd_initial_size(*size, dynamic);
+		backing_size = g_vdisk_create_size(*size, create_format);
 		if (pp->sectorsize != VDISK_BACKING_SECTOR ||
 		    pp->mediasize != (off_t)backing_size) {
 			gctl_error(req, "Backing provider needs 512-byte sectors and "
 			    "%ju bytes.", (uintmax_t)backing_size);
 			return;
 		}
-		error = g_vdisk_create(mp, pp, *size, dynamic);
+		error = g_vdisk_create(mp, pp, *size, create_format);
 		if (error == EEXIST)
 			gctl_error(req, "Backing provider is not zero-filled.");
 		else if (error != 0)
-			gctl_error(req, "Cannot create VHD (error %d).", error);
+			gctl_error(req, "Cannot create virtual disk (error %d).", error);
 	} else if (strcmp(verb, "detach") == 0) {
 		gp = gctl_get_geom(req, mp, "arg0");
 		if (gp == NULL)

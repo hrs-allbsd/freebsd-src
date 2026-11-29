@@ -24,7 +24,7 @@ geom_vdisk_load="YES"
 .Ar backing-provider
 .Nm
 .Cm create
-.Fl f Cm vhd | vhdf
+.Fl f Ar format
 .Fl s Ar size
 .Ar backing-provider
 .Nm
@@ -33,7 +33,7 @@ geom_vdisk_load="YES"
 .Sh DESCRIPTION
 The
 .Cm create
-command initializes an empty VHD on a writable vnode-backed
+command initializes an empty virtual disk image on a writable vnode-backed
 .Xr md 4
 provider.
 The provider must be zero-filled and have 512-byte sectors.
@@ -46,6 +46,12 @@ For a dynamically expanding VHD, reserve 2048 bytes plus four bytes for
 each 2 MiB of virtual disk capacity, rounding up the number of blocks
 and rounding the resulting table size up to a multiple of 512 bytes.
 For example, a 64 MiB virtual disk needs a 2560-byte backing provider.
+.It Cm qcow , qcow2
+For QCOW or QCOW2, reserve the initial metadata size.
+For a 64 MiB virtual disk, this is 8192 bytes for QCOW or
+262144 bytes for QCOW2.
+If the backing provider has the wrong size, the command reports the
+required capacity.
 .It Cm vhdf
 For a fixed-size VHD, reserve the virtual disk size plus 512 bytes for
 the footer.

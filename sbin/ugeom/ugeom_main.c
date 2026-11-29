@@ -22,7 +22,7 @@
 #include <libxo/xo.h>
 
 #include <geom/vdisk/g_vdisk.h>
-#include <geom/vdisk/vhd_format.h>
+#include <geom/vdisk/g_vdisk_create.h>
 #include <lib/libugeom/ugeom.h>
 #include "ugeom_cli.h"
 
@@ -31,7 +31,7 @@ usage(void)
 {
 	fprintf(stderr,
 	    "usage: ugeom class path [-S sectorsize] command [args]\n"
-	    "       ugeom vdisk path create -f {vhd|vhdf} -s size\n"
+	    "       ugeom vdisk path create -f format -s size\n"
 	    "       ugeom geom path [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
 	    "                    [-w [-i input] | -o output] [-O offset] [-n bytes]\n"
@@ -178,7 +178,7 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 {
 	const char *format;
 	int64_t size;
-	bool dynamic;
+	enum vdisk_format create_format;
 	int ch, error;
 
 	format = NULL;
@@ -191,7 +191,7 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 			break;
 		case 's':
 			if (expand_number(optarg, &size) == -1)
-				errx(1, "invalid VHD capacity: %s", optarg);
+				errx(1, "invalid virtual disk capacity: %s", optarg);
 			break;
 		default:
 			usage();
@@ -199,16 +199,15 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 	}
 	if (optind != argc || format == NULL)
 		usage();
-	dynamic = strcmp(format, "vhd") == 0;
-	if (!dynamic && strcmp(format, "vhdf") != 0)
+	if (!g_vdisk_create_format(format, &create_format))
 		errx(1, "unsupported create format: %s", format);
 	if (sector != 0 && sector != VHD_SECTOR_SIZE)
-		errx(1, "VHD requires 512-byte backing sectors");
-	if (size <= 0 || size > (int64_t)G_VDISK_VHD_MAX_SIZE ||
+		errx(1, "virtual disk creation requires 512-byte backing sectors");
+	if (size <= 0 || size > (int64_t)G_VDISK_CREATE_MAX_SIZE ||
 	    size % VHD_SECTOR_SIZE != 0)
-		errx(1, "invalid VHD capacity");
+		errx(1, "invalid virtual disk capacity");
 	error = create_vdisk_image(path, format, size,
-	    vhd_initial_size(size, dynamic));
+	    g_vdisk_create_size(size, create_format));
 	if (error != 0)
 		errc(1, error, "%s", path);
 }

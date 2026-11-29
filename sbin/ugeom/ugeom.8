@@ -13,7 +13,7 @@
 .Ar command Op Ar arguments
 .Nm
 .Cm vdisk Ar path Cm create
-.Fl f Cm vhd | vhdf
+.Fl f Ar format
 .Fl s Ar size
 .Nm
 .Cm geom Ar path
@@ -82,13 +82,18 @@ A disk device supplies its sector size.
 .Ss Virtual disk creation
 The
 .Cm vdisk Ar path Cm create
-command creates a blank VHD at
+command creates a blank virtual disk image at
 .Ar path .
 Use
 .Fl f Cm vhd
 for a dynamically expanding VHD or
 .Fl f Cm vhdf
 for a fixed-size VHD.
+Use
+.Fl f Cm qcow
+or
+.Fl f Cm qcow2
+to create a sparse QCOW image of the corresponding version.
 The virtual disk size must be a positive multiple of 512 bytes and cannot
 exceed 2040 GiB.
 A dynamic image initially contains just its metadata and grows when

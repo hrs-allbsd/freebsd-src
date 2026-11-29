@@ -4,17 +4,9 @@
 #ifndef _GEOM_VDISK_IMAGE_H_
 #define	_GEOM_VDISK_IMAGE_H_
 
-#define	VDISK_BACKING_SECTOR	512
+#include "g_vdisk.h"
 
-enum vdisk_format {
-	VDISK_VHDF,
-	VDISK_VHD,
-	VDISK_QCOW,
-	VDISK_QCOW2,
-	VDISK_VHDX,
-	VDISK_VMDK,
-	VDISK_VMDKS
-};
+#define	VDISK_BACKING_SECTOR	512
 
 struct vdisk_image {
 	struct g_consumer	*consumer;
@@ -90,6 +82,7 @@ int	g_vdisk_write_vhd(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);
 int	g_vdisk_map_vhd(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
+int	g_vdisk_create_qcow(struct g_consumer *, uint64_t, bool);
 int	g_vdisk_open_qcow(struct vdisk_image *, const uint8_t *);
 int	g_vdisk_write_qcow(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);

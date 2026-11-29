@@ -38,43 +38,10 @@
 #include "format.h"
 #include "mkimg.h"
 
-/* Default cluster sizes. */
-#define	QCOW1_CLSTR_LOG2SZ	12	/* 4KB */
-#define	QCOW2_CLSTR_LOG2SZ	16	/* 64KB */
+#include "qcow_format.h"
 
-/* Flag bits in cluster offsets */
 #define	QCOW_CLSTR_COMPRESSED	(1ULL << 62)
 #define	QCOW_CLSTR_COPIED	(1ULL << 63)
-
-struct qcow_header {
-	uint32_t	magic;
-#define	QCOW_MAGIC		0x514649fb
-	uint32_t	version;
-#define	QCOW_VERSION_1		1
-#define	QCOW_VERSION_2		2
-	uint64_t	path_offset;
-	uint32_t	path_length;
-	uint32_t	clstr_log2sz;	/* v2 only */
-	uint64_t	disk_size;
-	union {
-		struct {
-			uint8_t		clstr_log2sz;
-			uint8_t		l2_log2sz;
-			uint16_t	_pad;
-			uint32_t	encryption;
-			uint64_t	l1_offset;
-		} v1;
-		struct {
-			uint32_t	encryption;
-			uint32_t	l1_entries;
-			uint64_t	l1_offset;
-			uint64_t	refcnt_offset;
-			uint32_t	refcnt_clstrs;
-			uint32_t	snapshot_count;
-			uint64_t	snapshot_offset;
-		} v2;
-	} u;
-};
 
 static u_int clstr_log2sz;
 
@@ -129,7 +96,7 @@ qcow2_resize(lba_t imgsz)
 static int
 qcow_write(int fd, u_int version)
 {
-	struct qcow_header *hdr;
+	uint8_t *hdr;
 	uint64_t *l1tbl, *l2tbl, *rctbl;
 	uint16_t *rcblk;
 	uint64_t clstr_imgsz, clstr_l2tbls, clstr_l1tblsz;
@@ -177,31 +144,18 @@ qcow_write(int fd, u_int version)
 	if (hdr == NULL)
 		return (errno);
 
-	be32enc(&hdr->magic, QCOW_MAGIC);
-	be32enc(&hdr->version, version);
-	be64enc(&hdr->disk_size, imagesz);
-	switch (version) {
-	case QCOW_VERSION_1:
+	if (version == QCOW_VERSION_1) {
 		ofsflags = 0;
 		l2clno = l1clno + clstr_l1tblsz;
-		hdr->u.v1.clstr_log2sz = clstr_log2sz;
-		hdr->u.v1.l2_log2sz = clstr_log2sz - 3;
-		be64enc(&hdr->u.v1.l1_offset, clstrsz * l1clno);
-		break;
-	case QCOW_VERSION_2:
+		refcnt_clstrs = 0;
+	} else {
 		ofsflags = QCOW_CLSTR_COPIED;
 		rcclno = l1clno + clstr_l1tblsz;
 		l2clno = rcclno + clstr_rctblsz;
-		be32enc(&hdr->clstr_log2sz, clstr_log2sz);
-		be32enc(&hdr->u.v2.l1_entries, clstr_l2tbls);
-		be64enc(&hdr->u.v2.l1_offset, clstrsz * l1clno);
-		be64enc(&hdr->u.v2.refcnt_offset, clstrsz * rcclno);
 		refcnt_clstrs = round_clstr(clstr_rcblks * 8) >> clstr_log2sz;
-		be32enc(&hdr->u.v2.refcnt_clstrs, refcnt_clstrs);
-		break;
-	default:
-		assert(0);
 	}
+	qcow_encode_header(hdr, version, clstr_log2sz, imagesz,
+	    clstr_l2tbls, clstrsz * l1clno, clstrsz * rcclno, refcnt_clstrs);
 
 	if (sparse_write(fd, hdr, clstrsz) < 0) {
 		error = errno;

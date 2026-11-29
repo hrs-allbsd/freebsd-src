@@ -142,10 +142,47 @@ create_vhd_body()
 	    -n 512 disk0 vdisk
 }
 
+atf_test_case create_qcow
+create_qcow_head()
+{
+	atf_set descr "Create and grow QCOW and QCOW2 as an ordinary user"
+	atf_set require.user unprivileged
+	atf_set require.progs "stat truncate"
+}
+create_qcow_body()
+{
+	local before format
+
+	ugeom_setup
+	atf_check truncate -s 512 zero
+	printf 'QCOW allocation\n' >payload
+	atf_check truncate -s 512 payload
+	for format in qcow qcow2; do
+		atf_check "$ugeom" vdisk "$format.img" create -f "$format" \
+		    -s 1G
+		before=$(stat -f %z "$format.img")
+		atf_check -o save:initial "$ugeom" stream "$format.img" \
+		    disk0 vdisk inspect
+		atf_check -o match:"Mediasize: 1073741824" cat initial
+		atf_check -o file:zero "$ugeom" stream "$format.img" \
+		    -O 629145600 -n 512 disk0 vdisk
+		atf_check "$ugeom" stream "$format.img" -w -i payload \
+		    -O 629145600 -n 512 disk0 vdisk
+		atf_check test "$(stat -f %z "$format.img")" -gt "$before"
+		atf_check -o file:payload "$ugeom" stream "$format.img" \
+		    -O 629145600 -n 512 disk0 vdisk
+		atf_check -o file:zero "$ugeom" stream "$format.img" \
+		    -O 629146112 -n 512 disk0 vdisk
+		atf_check -o file:initial "$ugeom" stream "$format.img" \
+		    disk0 vdisk inspect
+	done
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
 	atf_add_test_case stream_vmdk
 	atf_add_test_case create_vhdf
 	atf_add_test_case create_vhd
+	atf_add_test_case create_qcow
 }

@@ -64,29 +64,11 @@ g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic)
 {
 	struct vhd_geom geom;
 	uint8_t footer[VHD_SECTOR_SIZE], id[16];
-	uint8_t *buf, *zero;
-	uint64_t backing_size, offset;
-	size_t count;
+	uint64_t backing_size;
 	time_t now;
 	int error;
 
-	/* Verify the entire backing, including the future footer sector. */
 	backing_size = vhd_initial_size(size, dynamic);
-	zero = g_malloc(65536, M_WAITOK | M_ZERO);
-	for (offset = 0; offset < backing_size; offset += count) {
-		count = MIN(backing_size - offset, 65536);
-		buf = g_read_data(cp, offset, count, &error);
-		if (buf == NULL)
-			break;
-		if (memcmp(buf, zero, count) != 0)
-			error = EEXIST;
-		g_free(buf);
-		if (error != 0)
-			break;
-	}
-	g_free(zero);
-	if (offset != backing_size)
-		return (error);
 
 	arc4random_buf(id, sizeof(id));
 	id[6] = (id[6] & 0x0f) | 0x40;
