@@ -16,15 +16,17 @@
 #define	VMDK_STREAM_FLAGS	0x30000
 #define	VMDK_STREAM_GRAIN	65536U
 #define	VMDK_GRAIN_MARKER	12
+#define	VMDK_UNCLEAN		72
 
 static int
-vmdk_descriptor(const struct vdisk_image *image, const uint8_t *hdr,
+vmdk_descriptor(struct vdisk_image *image, const uint8_t *hdr,
     bool stream)
 {
-	char *buf, *line, *next;
-	uint64_t offset, sectors;
+	char *buf, *line, *next, *end;
+	uint64_t offset, sectors, capacity;
 	size_t length;
-	bool independent, monolithic;
+	unsigned int extents;
+	bool independent, monolithic, sparse;
 	int error;
 
 	offset = le64dec(hdr + 28);
@@ -38,17 +40,37 @@ vmdk_descriptor(const struct vdisk_image *image, const uint8_t *hdr,
 	if (error != 0)
 		goto out;
 	buf[length] = '\0';
-	independent = monolithic = false;
+	independent = monolithic = sparse = false;
+	extents = 0;
 	next = buf;
 	while ((line = strsep(&next, "\r\n")) != NULL) {
 		if (strcmp(line, "parentCID=ffffffff") == 0)
 			independent = true;
+		if (!stream && strncmp(line, "CID=", 4) == 0 &&
+		    strlen(line + 4) == 8 &&
+		    strspn(line + 4, "0123456789abcdefABCDEF") == 8)
+			image->u.vmdk.cid_offset = offset * VMDK_SECTOR +
+			    (line + 4 - buf);
+		if (strncmp(line, "RW ", 3) == 0 ||
+		    strncmp(line, "RDONLY ", 7) == 0 ||
+		    strncmp(line, "NOACCESS ", 9) == 0) {
+			extents++;
+			if (strncmp(line, "RW ", 3) == 0) {
+				capacity = strtouq(line + 3, &end, 10);
+				sparse = capacity == le64dec(hdr + 12) &&
+				    strncmp(end, " SPARSE \"", 9) == 0;
+			}
+		}
 		if (strcmp(line, stream ? "createType=\"streamOptimized\"" :
 		    "createType=\"monolithicSparse\"") == 0)
 			monolithic = true;
 	}
 	if (!independent || !monolithic)
 		error = EOPNOTSUPP;
+	image->u.vmdk.writable = !stream && hdr[VMDK_UNCLEAN] == 0 &&
+	    extents == 1 &&
+	    sparse && image->u.vmdk.cid_offset != 0 &&
+	    image->u.vmdk.cid_offset % VMDK_SECTOR <= VMDK_SECTOR - 8;
 out:
 	g_free(buf);
 	return (error);
@@ -58,7 +80,7 @@ int
 g_vdisk_open_vmdk(struct vdisk_image *image, const uint8_t *hdr)
 {
 	uint8_t footer[VMDK_SECTOR];
-	uint64_t sectors, grain, gd, entries, overhead;
+	uint64_t sectors, grain, gd, rgd, entries, overhead;
 	uint32_t flags, version;
 	bool stream;
 	int error;
@@ -108,6 +130,22 @@ g_vdisk_open_vmdk(struct vdisk_image *image, const uint8_t *hdr)
 		return (EINVAL);
 	image->u.vmdk.gd = gd * VMDK_SECTOR;
 	image->u.vmdk.data_start = overhead * VMDK_SECTOR;
+	if (!stream) {
+		if (!g_vdisk_range(image->u.vmdk.gd, entries * 4,
+		    image->u.vmdk.data_start))
+			image->u.vmdk.writable = false;
+		if ((flags & 2) != 0) {
+			rgd = le64dec(hdr + 48);
+			if (rgd == 0 || rgd == gd || rgd >= overhead ||
+			    !g_vdisk_range(rgd * VMDK_SECTOR, entries * 4,
+			    image->u.vmdk.data_start) ||
+			    (gd < rgd ? rgd - gd : gd - rgd) * VMDK_SECTOR <
+			    entries * 4)
+				image->u.vmdk.writable = false;
+			else
+				image->u.vmdk.rgd = rgd * VMDK_SECTOR;
+		}
+	}
 	image->u.vmdk.grain_size = grain * VMDK_SECTOR;
 	image->size = sectors * VMDK_SECTOR;
 	image->format = stream ? VDISK_VMDKS : VDISK_VMDK;
@@ -115,30 +153,40 @@ g_vdisk_open_vmdk(struct vdisk_image *image, const uint8_t *hdr)
 }
 
 static int
-vmdk_grain(const struct vdisk_image *image, uint64_t grain, uint64_t *base)
+vmdk_get_offset(const struct vdisk_image *image, uint64_t off, uint64_t *value)
 {
 	uint8_t buf[4];
-	uint64_t table;
+	int error;
+
+	error = g_vdisk_pread(image, off, buf, sizeof(buf));
+	if (error == 0)
+		*value = (uint64_t)le32dec(buf) * VMDK_SECTOR;
+	return (error);
+}
+
+static int
+vmdk_grain(const struct vdisk_image *image, uint64_t grain, uint64_t *base)
+{
+	uint64_t table, end;
 	uint32_t entries;
 	int error;
 
 	entries = image->u.vmdk.gt_entries;
-	error = g_vdisk_pread(image, image->u.vmdk.gd + grain / entries * 4,
-	    buf, sizeof(buf));
+	error = vmdk_get_offset(image, image->u.vmdk.gd + grain / entries * 4,
+	    &table);
 	if (error != 0)
 		return (error);
-	table = (uint64_t)le32dec(buf) * VMDK_SECTOR;
 	if (table == 0) {
 		*base = 0;
 		return (0);
 	}
-	if (!g_vdisk_range(table, (uint64_t)entries * 4, image->u.vmdk.data_end))
+	end = image->format == VDISK_VMDKS ? image->u.vmdk.data_end :
+	    image->backing_size;
+	if (!g_vdisk_range(table, (uint64_t)entries * 4, end))
 		return (EINVAL);
-	error = g_vdisk_pread(image, table + grain % entries * 4,
-	    buf, sizeof(buf));
+	error = vmdk_get_offset(image, table + grain % entries * 4, base);
 	if (error != 0)
 		return (error);
-	*base = (uint64_t)le32dec(buf) * VMDK_SECTOR;
 	if (*base != 0 && *base < image->u.vmdk.data_start)
 		return (EINVAL);
 	return (0);
@@ -223,4 +271,154 @@ g_vdisk_read_vmdks(const struct vdisk_image *image, uint64_t off, void *dst,
 	}
 	g_free(compressed);
 	return (error);
+}
+
+static int
+vmdk_put_offset(const struct vdisk_image *image, uint64_t off, uint64_t value)
+{
+	uint8_t buf[4];
+
+	le32enc(buf, value / VMDK_SECTOR);
+	return (g_vdisk_update(image, off, buf, sizeof(buf)));
+}
+
+static int
+vmdk_table(struct vdisk_image *image, uint64_t directory, uint64_t template,
+    uint64_t *table)
+{
+	uint8_t *buf;
+	uint64_t bytes, offset;
+	size_t count;
+	int error;
+
+	error = vmdk_get_offset(image, directory, table);
+	if (error != 0)
+		return (error);
+	bytes = roundup2((uint64_t)image->u.vmdk.gt_entries * 4, VMDK_SECTOR);
+	if (*table != 0)
+		return (g_vdisk_range(*table, bytes, image->backing_size) ? 0 :
+		    EINVAL);
+
+	error = g_vdisk_append(image, VMDK_SECTOR, bytes,
+	    (uint64_t)UINT32_MAX * VMDK_SECTOR, table);
+	if (error != 0)
+		return (error);
+	if (template != 0) {
+		buf = g_malloc(65536, M_WAITOK);
+		for (offset = 0; offset < bytes; offset += count) {
+			count = MIN(bytes - offset, 65536);
+			error = g_vdisk_pread(image, template + offset, buf, count);
+			if (error == 0)
+				error = g_write_data(image->consumer,
+				    *table + offset, buf, count);
+			if (error != 0)
+				break;
+		}
+		g_free(buf);
+		if (error != 0)
+			return (error);
+	}
+	error = g_io_flush(image->consumer);
+	if (error != 0)
+		return (error);
+	return (vmdk_put_offset(image, directory, *table));
+}
+
+static int
+vmdk_set_unclean(const struct vdisk_image *image, uint8_t unclean)
+{
+	int error;
+
+	error = g_vdisk_update(image, VMDK_UNCLEAN, &unclean, sizeof(unclean));
+	if (error == 0)
+		error = g_io_flush(image->consumer);
+	return (error);
+}
+
+int
+g_vdisk_finish_vmdk(struct vdisk_image *image)
+{
+	int error;
+
+	error = g_io_flush(image->consumer);
+	if (error != 0)
+		return (error);
+	error = vmdk_set_unclean(image, 0);
+	if (error != 0)
+		(void)vmdk_set_unclean(image, 1);
+	return (error);
+}
+
+int
+g_vdisk_write_vmdk(struct vdisk_image *image, uint64_t off, void *src,
+    size_t len, size_t *completed)
+{
+	struct vdisk_extent extent;
+	uint64_t base, grain, gd_index, gt_index, gt, rgt;
+	unsigned int cid;
+	char text[9];
+	int error;
+
+	if (image->u.vmdk.failed)
+		return (EIO);
+	grain = image->u.vmdk.grain_size;
+	error = g_vdisk_map_vmdk(image, off, &extent);
+	if (error != 0)
+		return (error);
+	if (!image->u.vmdk.started_write) {
+		error = vmdk_set_unclean(image, 1);
+		if (error != 0)
+			return (error);
+		cid = arc4random();
+		snprintf(text, sizeof(text), "%08x", cid);
+		error = g_vdisk_update(image, image->u.vmdk.cid_offset, text, 8);
+		if (error == 0)
+			error = g_io_flush(image->consumer);
+		if (error != 0)
+			return (error);
+		image->u.vmdk.started_write = true;
+	}
+	len = MIN(len, MIN(extent.length, 65536));
+	if (extent.zero) {
+		gd_index = off / grain / image->u.vmdk.gt_entries * 4;
+		gt_index = off / grain % image->u.vmdk.gt_entries * 4;
+		error = vmdk_table(image, image->u.vmdk.gd + gd_index, 0, &gt);
+		if (error != 0)
+			return (error);
+		rgt = 0;
+		if (image->u.vmdk.rgd != 0) {
+			error = vmdk_table(image, image->u.vmdk.rgd + gd_index,
+			    gt, &rgt);
+			if (error != 0)
+				return (error);
+			if (rgt == gt)
+				return (EINVAL);
+		}
+		error = g_vdisk_append(image, grain, grain,
+		    (uint64_t)UINT32_MAX * VMDK_SECTOR, &base);
+		if (error != 0)
+			return (error);
+		extent.offset = base + off % grain;
+	}
+	error = g_write_data(image->consumer, extent.offset, src, len);
+	if (error != 0)
+		return (error);
+	if (extent.zero) {
+		error = g_io_flush(image->consumer);
+		if (error != 0)
+			return (error);
+		if (rgt != 0) {
+			error = vmdk_put_offset(image, rgt + gt_index, base);
+			if (error != 0)
+				return (error);
+			error = g_io_flush(image->consumer);
+			if (error != 0)
+				return (error);
+		}
+		error = vmdk_put_offset(image, gt + gt_index, base);
+		if (error != 0)
+			return (error);
+	}
+	*completed = len;
+	return (0);
 }

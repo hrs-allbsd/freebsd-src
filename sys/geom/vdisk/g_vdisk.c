@@ -22,6 +22,7 @@
 struct g_vdisk_softc {
 	struct vdisk_image	image;
 	bool			writable;
+	bool			detaching;
 	uint64_t		resize_size;
 	struct mtx		lock;
 	struct bio_queue_head	bios;
@@ -238,6 +239,8 @@ g_vdisk_image_write(struct vdisk_image *image, uint64_t off, void *src,
 		return (g_vdisk_write_qcow(image, off, src, len, completed));
 	case VDISK_VHDX:
 		return (g_vdisk_write_vhdx(image, off, src, len, completed));
+	case VDISK_VMDK:
+		return (g_vdisk_write_vmdk(image, off, src, len, completed));
 	default:
 		return (EOPNOTSUPP);
 	}
@@ -276,6 +279,9 @@ g_vdisk_worker(void *arg, int pending __unused)
 				break;
 			bp->bio_completed += count;
 		}
+		if (error != 0 && sc->image.format == VDISK_VMDK &&
+		    (bp->bio_cmd == BIO_WRITE || bp->bio_cmd == BIO_FLUSH))
+			sc->image.u.vmdk.failed = true;
 		g_io_deliver(bp, error);
 	}
 }
@@ -306,6 +312,8 @@ g_vdisk_access(struct g_provider *pp, int dr, int dw, int de)
 	struct g_consumer *cp;
 
 	sc = pp->geom->softc;
+	if (sc->detaching && (dr > 0 || dw > 0 || de > 0))
+		return (EBUSY);
 	if (dw > 0 && !sc->writable)
 		return (EROFS);
 	cp = LIST_FIRST(&pp->geom->consumer);
@@ -386,8 +394,27 @@ g_vdisk_start(struct bio *bp)
 static void
 g_vdisk_orphan(struct g_consumer *cp)
 {
+	struct g_vdisk_softc *sc;
 
+	sc = cp->geom->softc;
+	if (sc != NULL && sc->detaching) {
+		cp->flags |= G_CF_ORPHAN;
+		return;
+	}
 	g_wither_geom(cp->geom, ENXIO);
+}
+
+static void
+g_vdisk_spoiled(struct g_consumer *cp)
+{
+	struct g_vdisk_softc *sc;
+
+	sc = cp->geom->softc;
+	if (sc != NULL && sc->detaching) {
+		cp->flags |= G_CF_ORPHAN;
+		return;
+	}
+	g_std_spoiled(cp);
 }
 
 static void
@@ -414,12 +441,39 @@ static int
 g_vdisk_destroy(struct gctl_req *req __unused, struct g_class *mp __unused,
     struct g_geom *gp)
 {
+	struct g_consumer *cp;
 	struct g_provider *pp;
+	struct g_vdisk_softc *sc;
+	int error;
 
 	g_topology_assert();
+	sc = gp->softc;
 	pp = LIST_FIRST(&gp->provider);
-	if (pp != NULL && (pp->acr != 0 || pp->acw != 0 || pp->ace != 0))
+	if ((gp->flags & G_GEOM_IN_ACCESS) != 0 ||
+	    (sc != NULL && sc->detaching) ||
+	    (pp != NULL && (pp->acr != 0 || pp->acw != 0 || pp->ace != 0)))
 		return (EBUSY);
+	if (sc != NULL && sc->image.format == VDISK_VMDK &&
+	    sc->image.u.vmdk.started_write && !sc->image.u.vmdk.failed) {
+		cp = sc->image.consumer;
+		sc->detaching = true;
+		error = g_access(cp, 1, 1, 1);
+		if (error == 0) {
+			if ((cp->flags & G_CF_ORPHAN) == 0) {
+				g_topology_unlock();
+				error = g_vdisk_finish_vmdk(&sc->image);
+				g_topology_lock();
+			}
+			g_access(cp, -1, -1, -1);
+		}
+		sc->detaching = false;
+		if ((cp->flags & G_CF_ORPHAN) != 0) {
+			g_wither_geom(gp, ENXIO);
+			return (ENXIO);
+		}
+		if (error != 0)
+			return (error);
+	}
 	g_wither_geom(gp, ENXIO);
 	return (0);
 }
@@ -483,7 +537,8 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	    (sc->image.format == VDISK_VHD ||
 	    ((sc->image.format == VDISK_QCOW ||
 	    sc->image.format == VDISK_QCOW2) && sc->image.u.qcow.writable) ||
-	    (sc->image.format == VDISK_VHDX && sc->image.u.vhdx.writable)));
+	    (sc->image.format == VDISK_VHDX && sc->image.u.vhdx.writable) ||
+	    (sc->image.format == VDISK_VMDK && sc->image.u.vmdk.writable)));
 	dw = 0;
 	/* Honor the explicit write request from older utilities. */
 	if (error == 0 && mode == VDISK_ACCESS_WRITE && !canwrite)
@@ -574,8 +629,11 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		if (gp == NULL)
 			return;
 		error = g_vdisk_destroy(req, mp, gp);
-		if (error != 0)
+		if (error == EBUSY)
 			gctl_error(req, "Cannot detach an open VDISK provider.");
+		else if (error != 0)
+			gctl_error(req, "Cannot detach virtual disk image (error %d).",
+			    error);
 	} else {
 		gctl_error(req, "Unknown verb.");
 	}
@@ -589,7 +647,7 @@ static struct g_class g_vdisk_class = {
 	.start = g_vdisk_start,
 	.access = g_vdisk_access,
 	.orphan = g_vdisk_orphan,
-	.spoiled = g_std_spoiled,
+	.spoiled = g_vdisk_spoiled,
 	.resize = g_vdisk_resize,
 	.providergone = g_vdisk_providergone,
 };

@@ -61,6 +61,11 @@ struct vdisk_image {
 			uint64_t data_end;
 			uint32_t grain_size;
 			uint32_t gt_entries;
+			uint64_t rgd;
+			uint64_t cid_offset;
+			bool writable;
+			bool started_write;
+			bool failed;
 		} vmdk;
 	} u;
 };
@@ -95,6 +100,9 @@ int	g_vdisk_write_vhdx(struct vdisk_image *, uint64_t, void *, size_t,
 int	g_vdisk_map_vhdx(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_vmdk(struct vdisk_image *, const uint8_t *);
+int	g_vdisk_write_vmdk(struct vdisk_image *, uint64_t, void *, size_t,
+	    size_t *);
+int	g_vdisk_finish_vmdk(struct vdisk_image *);
 int	g_vdisk_map_vmdk(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_read_vmdks(const struct vdisk_image *, uint64_t, void *,

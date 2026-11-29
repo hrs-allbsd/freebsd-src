@@ -198,9 +198,9 @@ writable_dynamic_vhd_cleanup()
 atf_test_case writable_formats cleanup
 writable_formats_head()
 {
-	atf_set descr "Write and reopen standalone QCOW, QCOW2 and VHDX"
+	atf_set descr "Write and reopen standalone QCOW, QCOW2, VHDX and VMDK"
 	atf_set require.user root
-	atf_set require.progs "mdconfig mkimg diskinfo"
+	atf_set require.progs "mdconfig mkimg diskinfo od"
 }
 writable_formats_body()
 {
@@ -211,7 +211,7 @@ writable_formats_body()
 	atf_check truncate -s 4096 payload
 	atf_check dd if=/dev/zero of=zero bs=4096 count=1 status=none
 	lba=6144
-	for format in qcow qcow2 vhdx; do
+	for format in qcow qcow2 vhdx vmdk; do
 		atf_check "$mkimg" -f "$format" -c 32M -o "write.$format"
 		before=$(stat -f %z "write.$format")
 		md=$(vdisk_md "write.$format" "$format") ||
@@ -223,12 +223,20 @@ writable_formats_body()
 		    count=1 status=none
 		atf_check dd if=payload of="/dev/$out" bs=4096 seek="$lba" \
 		    count=1 status=none
+		if [ "$format" = vmdk ]; then
+			atf_check -o match:'^[[:space:]]*1[[:space:]]*$' \
+			    od -An -tu1 -j 72 -N 1 "write.$format"
+		fi
 		if [ "$format" != vhdx ]; then
 			atf_check test "$(stat -f %z "write.$format")" -gt "$before"
 		fi
 		atf_check_equal "$capacity" \
 		    "$(diskinfo "/dev/$out" | awk '{print $3}')"
 		atf_check "$geom" vdisk detach "$out"
+		if [ "$format" = vmdk ]; then
+			atf_check -o match:'^[[:space:]]*0[[:space:]]*$' \
+			    od -An -tu1 -j 72 -N 1 "write.$format"
+		fi
 		atf_check mdconfig -d -u "$md"
 		atf_check rm md.units
 
@@ -297,13 +305,11 @@ vdisk_mapped()
 	out="$md.$suffix"
 	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "$md"
-	case "$format" in
-	vmdk|vmdks)
+	if [ "$format" = vmdks ]; then
 		atf_check -s not-exit:0 -e match:'Read-only file system' \
 		    dd if=/dev/zero of="/dev/$out" bs="$sectorsize" count=1 \
 		    status=none
-		;;
-	esac
+	fi
 	atf_check -o match:"${out}p1[[:space:]]+freebsd-ufs" gpart show -p "$out"
 	atf_check_equal "$sectorsize" "$(diskinfo "/dev/$out" | awk '{print $2}')"
 	atf_check -o file:payload dd if="/dev/${out}p1" bs=64k status=none
