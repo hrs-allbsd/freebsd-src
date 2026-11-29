@@ -198,16 +198,20 @@ struct in6_addr_storage {
 	u_int lifetime_ready;
 	bool removal_claimed;	/* in6_ifaddr_lock */
 	bool linked;		/* in6_ifaddr_lock */
+	u_int event_generation;	/* Set before publication. */
 };
 CTASSERT(offsetof(struct in6_addr_storage, ia) == 0);
 struct in6_addr_events {
 	struct mtx lock;
 	struct task task;
 	struct ifnet *ifp;
+	struct vnet *vnet;
+	u_int generation;
 	STAILQ_HEAD(, in6_addr_event) queue;
 	bool stopped;
 };
 TASKQUEUE_DEFINE_THREAD(in6_addr_event);
+static u_int in6_addr_event_generation;
 static u_long in6_addr_events_queued;
 static u_long in6_addr_events_delivered;
 static u_long in6_addr_events_skipped;
@@ -289,7 +293,7 @@ in6_addr_event_worker(void *arg, int pending __unused)
 	struct ifnet *ifp = events->ifp;
 	int kind;
 
-	CURVNET_SET(ifp->if_vnet);
+	CURVNET_SET(events->vnet);
 	mtx_lock(&events->lock);
 	while ((event = STAILQ_FIRST(&events->queue)) != NULL) {
 		STAILQ_REMOVE_HEAD(&events->queue, link);
@@ -299,7 +303,7 @@ in6_addr_event_worker(void *arg, int pending __unused)
 		mtx_unlock(&events->lock);
 		KASSERT(!in_epoch(net_epoch_preempt), ("address event in net_epoch"));
 		if ((ifp->if_flags & IFF_DYING) == 0 &&
-		    !VNET_IS_SHUTTING_DOWN(ifp->if_vnet)) {
+		    !VNET_IS_SHUTTING_DOWN(events->vnet)) {
 			WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
 			    "Invoking IPv6 network device address event may sleep");
 			EVENTHANDLER_INVOKE(ifaddr_event_ext, ifp,
@@ -327,16 +331,26 @@ in6_addr_event_init(struct ifnet *ifp)
 	TASK_INIT(&events->task, 0, in6_addr_event_worker, events);
 	STAILQ_INIT(&events->queue);
 	events->ifp = ifp;
-	ifp->if_inet6->addr_events = events;
+	events->vnet = curvnet;
+	events->generation = atomic_fetchadd_int(&in6_addr_event_generation, 1) + 1;
+	atomic_store_rel_ptr((uintptr_t *)&ifp->if_in6_addr_events,
+	    (uintptr_t)events);
 }
 
 static void
 in6_addr_event_notify(struct ifnet *ifp, struct in6_ifaddr *ia, int kind)
 {
 	struct in6_addr_storage *storage = (struct in6_addr_storage *)ia;
-	struct in6_addr_events *events = ifp->if_inet6->addr_events;
+	struct in6_addr_events *events;
 	struct in6_addr_event *event;
+	struct epoch_tracker et;
 
+	NET_EPOCH_ENTER(et);
+	events = (struct in6_addr_events *)atomic_load_acq_ptr(
+	    (uintptr_t *)&ifp->if_in6_addr_events);
+	if (events == NULL || events->vnet != curvnet ||
+	    events->generation != storage->event_generation)
+		goto out;
 	KASSERT(kind == IFADDR_EVENT_ADD || kind == IFADDR_EVENT_DEL,
 	    ("invalid address event"));
 	event = &storage->events[kind == IFADDR_EVENT_ADD ? 0 : 1];
@@ -344,7 +358,7 @@ in6_addr_event_notify(struct ifnet *ifp, struct in6_ifaddr *ia, int kind)
 	/* Repeated updates to an address already waiting for ADD notification
 	 * are represented by that pending notification of its current state.
 	 */
-	if (!events->stopped && !VNET_IS_SHUTTING_DOWN(ifp->if_vnet) &&
+	if (!events->stopped && !VNET_IS_SHUTTING_DOWN(events->vnet) &&
 	    !event->queued) {
 		event->queued = true;
 		event->ia = ia;
@@ -356,22 +370,29 @@ in6_addr_event_notify(struct ifnet *ifp, struct in6_ifaddr *ia, int kind)
 		taskqueue_enqueue(taskqueue_in6_addr_event, &events->task);
 	}
 	mtx_unlock(&events->lock);
+out:
+	NET_EPOCH_EXIT(et);
 }
 
 /* ifnet departure runs outside net_epoch, before protocol state is freed. */
 void
 in6_addr_event_destroy(struct ifnet *ifp)
 {
-	struct in6_addr_events *events = ifp->if_inet6->addr_events;
+	struct in6_addr_events *events;
 
+	events = (struct in6_addr_events *)atomic_load_acq_ptr(
+	    (uintptr_t *)&ifp->if_in6_addr_events);
 	mtx_lock(&events->lock);
 	events->stopped = true;
+	atomic_store_rel_ptr((uintptr_t *)&ifp->if_in6_addr_events, 0);
 	mtx_unlock(&events->lock);
+
+	/* The worker drain alone does not wait for producers. */
+	NET_EPOCH_WAIT();
 	taskqueue_drain(taskqueue_in6_addr_event, &events->task);
 	KASSERT(STAILQ_EMPTY(&events->queue), ("pending IPv6 address events"));
 	mtx_destroy(&events->lock);
 	free(events, M_IFADDR);
-	ifp->if_inet6->addr_events = NULL;
 }
 
 #ifdef VIMAGE
@@ -1213,6 +1234,9 @@ in6_validate_ifra(struct ifnet *ifp, struct in6_aliasreq *ifra,
 static struct in6_ifaddr *
 in6_alloc_ifa(struct ifnet *ifp, struct in6_aliasreq *ifra, int flags)
 {
+	struct in6_addr_events *events;
+	struct in6_addr_storage *storage;
+	struct epoch_tracker et;
 	struct in6_ifaddr *ia;
 
 	/*
@@ -1223,6 +1247,13 @@ in6_alloc_ifa(struct ifnet *ifp, struct in6_aliasreq *ifra, int flags)
 	ia = (struct in6_ifaddr *)ifa_alloc(sizeof(struct in6_addr_storage), M_NOWAIT);
 	if (ia == NULL)
 		return (NULL);
+	storage = (struct in6_addr_storage *)ia;
+	NET_EPOCH_ENTER(et);
+	events = (struct in6_addr_events *)atomic_load_acq_ptr(
+	    (uintptr_t *)&ifp->if_in6_addr_events);
+	if (events != NULL && events->vnet == curvnet)
+		storage->event_generation = events->generation;
+	NET_EPOCH_EXIT(et);
 	LIST_INIT(&ia->ia6_memberships);
 	/* Initialize the address and masks, and put time stamp */
 	ia->ia_ifa.ifa_addr = (struct sockaddr *)&ia->ia_addr;

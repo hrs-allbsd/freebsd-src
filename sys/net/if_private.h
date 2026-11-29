@@ -192,6 +192,7 @@ struct ifnet {
 	 * binary interface.
 	 */
 	int	if_ispare[4];		/* general use */
+	struct in6_addr_events *if_in6_addr_events; /* net epoch */
 };
 
 #define IF_LLADDR(ifp)							\
