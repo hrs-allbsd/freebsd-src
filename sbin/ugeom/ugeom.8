@@ -22,7 +22,7 @@
 .Nm
 .Cm stream Ar path
 .Op Fl S Ar sectorsize
-.Oo Fl w Oo Fl i Ar input Oc | Fl o Ar output Oc
+.Oo Fl w Oo Fl i Ar input Oc | Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
 .Op Fl O Ar offset
 .Op Fl n Ar bytes
 .Ar provider
@@ -133,6 +133,16 @@ to read from a named file.
 The
 .Fl o
 option applies only to reads.
+.Pp
+With
+.Fl f Cm vmdks ,
+encode the selected provider range as a stream-optimized VMDK.
+The provider must have 512-byte sectors and the range must be nonempty
+and at most 2040 GiB.
+The encoder compresses nonzero grains and omits all-zero grains.
+The output can be a file or a pipe.
+This option applies to reads and cannot be combined with
+.Cm inspect .
 .Pp
 The first provider name can select any provider available in the session
 after tasting, including partition providers such as
@@ -280,6 +290,12 @@ Inspect a VHDX image and write aligned data to the virtual disk.
 .Bd -literal -offset indent
 ugeom stream disk.vhdx disk0 vdisk inspect
 ugeom stream disk.vhdx -w -i payload.bin -O 25165824 disk0 vdisk
+.Ed
+.Pp
+Export the first partition as a stream-optimized VMDK.
+.Bd -literal -offset indent
+ugeom stream disk.img -f vmdks -o partition.vmdk disk0p1
+ugeom stream disk.img -f vmdks disk0p1 > partition.vmdk
 .Ed
 .Sh SEE ALSO
 .Xr libxo 3 ,

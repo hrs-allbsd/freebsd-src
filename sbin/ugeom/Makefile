@@ -17,10 +17,10 @@ LIBGEOM=	${SRCTOP}/lib/libgeom
 .include "${UGEOM}/geom-includes.mk"
 
 .PATH: ${GEOM_CMD}/core ${GEOM_CMD}/misc ${SRCTOP}/lib/geom/part \
-    ${SRCTOP}/lib/geom/nop ${LIBGEOM}
+    ${SRCTOP}/lib/geom/nop ${LIBGEOM} ${GEOM}/vdisk
 
 SRCS=		ugeom_main.c ugeom_stream.c geom.c subr.c geom_part.c geom_nop.c \
-		geom_ctl.c geom_getxml.c geom_xml2tree.c
+		geom_ctl.c geom_getxml.c geom_xml2tree.c vmdk_stream.c
 CFLAGS+=	-DUGEOM_CLI -DSTATIC_GEOM_CLASSES -I${.CURDIR} -I${SRCTOP} \
 		-I${GEOM_CMD} -I${GEOM_CMD}/core -I${LIBGEOM}
 UGEOM_MODULE_DIR?= /lib/ugeom

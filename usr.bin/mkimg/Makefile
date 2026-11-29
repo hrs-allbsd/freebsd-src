@@ -11,6 +11,9 @@ CFLAGS+=-DMKIMG_VERSION=${MKIMG_VERSION}
 CFLAGS+=-DSPARSE_WRITE
 CFLAGS+=-I${SRCTOP}/sys/sys/disk -I${SRCTOP}/sys/geom/vdisk
 
+.PATH: ${SRCTOP}/sys/geom/vdisk
+SRCS+= vmdk_stream.c
+
 # List of formats to support
 SRCS+= \
 	qcow.c \

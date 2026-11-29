@@ -34,7 +34,8 @@ usage(void)
 	    "       ugeom vdisk path create -f format -s size\n"
 	    "       ugeom geom path [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
-	    "                    [-w [-i input] | -o output] [-O offset] [-n bytes]\n"
+	    "                    [-w [-i input] | [-f vmdks] [-o output]]\n"
+	    "                    [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
 	    "                    [inspect [--libxo options]]\n");
 	exit(1);
@@ -220,7 +221,7 @@ main(int argc, char **argv)
 	char *command, *end;
 	off_t length, offset;
 	unsigned long size;
-	bool geom, inspect, stream, writable;
+	bool geom, inspect, stream, vmdks, writable;
 	int argind, ch, error, output;
 
 	argc = xo_parse_args(argc, argv);
@@ -231,7 +232,7 @@ main(int argc, char **argv)
 	length = -1;
 	offset = -1;
 	size = 0;
-	writable = false;
+	vmdks = writable = false;
 	if (argc < 3 || argv[1][0] == '-' || argv[2][0] == '-')
 		usage();
 	command = argv[1];
@@ -243,7 +244,7 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+i:n:o:O:S:w" : geom ? "+S:hp:t" : "+S:");
+		    stream ? "+f:i:n:o:O:S:w" : geom ? "+S:hp:t" : "+S:");
 		if (ch == -1) {
 			argind = optind;
 			break;
@@ -252,6 +253,11 @@ main(int argc, char **argv)
 		if (ch == 'h' || ch == 'p' || ch == 't')
 			break;
 		switch (ch) {
+		case 'f':
+			if (strcmp(optarg, "vmdks") != 0)
+				errx(1, "unsupported stream output format: %s", optarg);
+			vmdks = true;
+			break;
 		case 'i':
 			input_path = optarg;
 			break;
@@ -288,6 +294,8 @@ main(int argc, char **argv)
 		return (EXIT_SUCCESS);
 	}
 	inspect = stream && ugeom_stream_inspect(argc, argv);
+	if (vmdks && (inspect || writable))
+		errx(1, "-f cannot be combined with -w or inspect");
 	if (inspect) {
 		if (writable || input_path != NULL || output_path != NULL ||
 		    offset >= 0 || length >= 0)
@@ -327,7 +335,7 @@ main(int argc, char **argv)
 	open_session(path, writable, size);
 	if (stream) {
 		error = ugeom_cli_stream(argc, argv, writable, inspect, offset,
-		    length, output, writable ? input_path : output_path);
+		    length, output, writable ? input_path : output_path, vmdks);
 		if (error == 0) {
 			error = ugeom_close();
 			if (error != 0)

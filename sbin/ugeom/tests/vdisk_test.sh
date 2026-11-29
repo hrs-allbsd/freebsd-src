@@ -240,6 +240,33 @@ create_vmdk_body()
 	    od -An -tu1 -j 72 -N 1 disk.vmdk
 }
 
+atf_test_case export_vmdks
+export_vmdks_head()
+{
+	atf_set descr "Export a provider to stream-optimized VMDK"
+	atf_set require.user unprivileged
+	atf_set require.progs "cat cmp dd sh truncate"
+}
+export_vmdks_body()
+{
+
+	ugeom_setup
+	atf_check truncate -s 131584 image
+	printf 'exported partial grain\n' >tail
+	atf_check dd if=tail of=image bs=512 seek=256 conv=notrunc status=none
+	atf_check "$ugeom" stream image -f vmdks -o named.vmdk disk0
+	atf_check -o save:piped.vmdk sh -c \
+	    '"$1" stream image -f vmdks disk0 | cat' sh "$ugeom"
+	atf_check cmp named.vmdk piped.vmdk
+	atf_check -o file:image "$ugeom" stream named.vmdk disk0 vdisk
+	atf_check -o match:"Mediasize: 131584" "$ugeom" stream named.vmdk \
+	    disk0 vdisk inspect
+	atf_check -s not-exit:0 -e match:"cannot be combined" \
+	    "$ugeom" stream image -f vmdks -w disk0
+	atf_check -s not-exit:0 -e match:"cannot be combined" \
+	    "$ugeom" stream image -f vmdks disk0 inspect
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
@@ -249,4 +276,5 @@ atf_init_test_cases()
 	atf_add_test_case create_qcow
 	atf_add_test_case create_vhdx
 	atf_add_test_case create_vmdk
+	atf_add_test_case export_vmdks
 }

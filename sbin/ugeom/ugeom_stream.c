@@ -2,6 +2,7 @@
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
 #include <sys/param.h>
+#include <sys/endian.h>
 #include <sys/queue.h>
 #include <sys/stat.h>
 
@@ -22,6 +23,8 @@
 
 #include <geom/nop/g_nop.h>
 #include <geom/vdisk/g_vdisk.h>
+#include <geom/vdisk/vmdk_format.h>
+#include <geom/vdisk/vmdk_stream.h>
 
 #include "core/geom.h"
 #include "misc/subr.h"
@@ -297,9 +300,34 @@ write_output(int fd, const char *target, const void *buf, size_t count)
 	}
 }
 
+struct vmdk_export {
+	const char	*provider;
+	const char	*target;
+	off_t		offset;
+	int		fd;
+};
+
+static int
+read_vmdk_source(void *arg, uint64_t offset, void *buf, size_t len)
+{
+	const struct vmdk_export *export = arg;
+
+	return (ugeom_read(export->provider, export->offset + offset, buf,
+	    len));
+}
+
+static int
+write_vmdk_output(void *arg, const void *buf, size_t len)
+{
+	const struct vmdk_export *export = arg;
+
+	write_output(export->fd, export->target, buf, len);
+	return (0);
+}
+
 int
 ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
-    off_t offset, off_t length, int fd, const char *path)
+    off_t offset, off_t length, int fd, const char *path, bool vmdks)
 {
 	char *current, *next;
 	const char *step, *target;
@@ -363,6 +391,34 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		    "within the provider", current);
 
 	remaining = length >= 0 ? length : mediasize - offset;
+	if (vmdks) {
+		struct vmdk_export export = {
+			.provider = current,
+			.target = path != NULL ? path : "standard output",
+			.offset = offset,
+		};
+		const struct vmdk_stream_io io = {
+			.arg = &export,
+			.read = read_vmdk_source,
+			.write = write_vmdk_output,
+		};
+
+		if (sectorsize != VMDK_SECTOR_SIZE || remaining == 0 ||
+		    remaining > G_VDISK_CREATE_MAX_SIZE)
+			errx(1, "vmdks requires 512-byte sectors and a nonempty "
+			    "range of at most 2040 GiB");
+		export.fd = path != NULL ? open_output(path) : fd;
+		error = vmdk_stream_encode(&io, remaining,
+		    VMDK_STREAM_GRAIN_SIZE / VMDK_SECTOR_SIZE,
+		    (unsigned int)MAX(1, MIN(remaining / VMDK_SECTOR_SIZE /
+		    (16 * 63), 16383)), 16, 63, false);
+		if (error != 0)
+			errc(1, error, "export %s to %s", current, export.target);
+		if (close(export.fd) < 0)
+			err(1, "close %s", export.target);
+		free(current);
+		return (0);
+	}
 	chunk = STREAM_BUFFER_SIZE - STREAM_BUFFER_SIZE % sectorsize;
 	buffer = malloc(chunk);
 	if (buffer == NULL)
