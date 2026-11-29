@@ -23,6 +23,7 @@ static struct {
 	int fd;
 	bool writable;
 	bool device;
+	bool standalone_ebr;
 	off_t size;
 	off_t stripesize;
 	off_t stripeoffset;
@@ -133,7 +134,9 @@ ugeom_start(struct bio *bp)
 		}
 		break;
 	case BIO_GETATTR:
-		if (g_handleattr_int(bp, "GEOM::candelete", 0))
+		if (g_handleattr_int(bp, "GEOM::candelete", 0) ||
+		    g_handleattr_int(bp, "PART::standalone_ebr",
+		    disk.standalone_ebr))
 			return;
 		/* FALLTHROUGH */
 	default:
@@ -257,10 +260,18 @@ ugeom_stopping(void)
 int
 ugeom_open(const char *path, bool writable, unsigned int sectorsize)
 {
+
+	return (ugeom_open_flags(path, writable, sectorsize, 0));
+}
+
+int
+ugeom_open_flags(const char *path, bool writable, unsigned int sectorsize,
+    unsigned int options)
+{
 	struct stat st;
 	int error, fd, flags;
 
-	if (path == NULL)
+	if (path == NULL || (options & ~UGEOM_OPEN_EBR) != 0)
 		return (EINVAL);
 	if (started)
 		return (EBUSY);
@@ -278,6 +289,8 @@ ugeom_open(const char *path, bool writable, unsigned int sectorsize)
 		disk.size = st.st_size;
 		disk.sectorsize = sectorsize != 0 ? sectorsize : 512;
 	} else if (disk.device) {
+		if ((options & UGEOM_OPEN_EBR) != 0)
+			goto invalid;
 		if (ioctl(fd, DIOCGMEDIASIZE, &disk.size) == -1 ||
 		    ioctl(fd, DIOCGSECTORSIZE, &disk.sectorsize) == -1)
 			goto fail_errno;
@@ -305,6 +318,7 @@ ugeom_open(const char *path, bool writable, unsigned int sectorsize)
 
 	disk.fd = fd;
 	disk.writable = writable;
+	disk.standalone_ebr = (options & UGEOM_OPEN_EBR) != 0;
 	started = true;
 	error = g_modevent(NULL, MOD_LOAD, &root_class);
 	if (error == 0)

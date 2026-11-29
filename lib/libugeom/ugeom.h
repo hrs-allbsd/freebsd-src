@@ -9,6 +9,8 @@
 
 struct gctl_req;
 
+#define	UGEOM_OPEN_EBR	0x01	/* Interpret the root file as standalone EBR. */
+
 /*
  * One session per process. Callers serialize lifecycle, control and provider
  * operations. ugeom_open() opens and owns an fd for path on success.
@@ -17,6 +19,7 @@ struct gctl_req;
 int	ugeom_load_modules(const char *);
 const char *ugeom_module_error(void);
 int	ugeom_open(const char *, bool, unsigned int);
+int	ugeom_open_flags(const char *, bool, unsigned int, unsigned int);
 int	ugeom_close(void);
 bool	ugeom_active(void);
 int	ugeom_issue(struct gctl_req *);

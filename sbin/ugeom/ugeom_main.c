@@ -30,10 +30,10 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: ugeom class path [-S sectorsize] command [args]\n"
+	    "usage: ugeom class path [-E] [-S sectorsize] command [args]\n"
 	    "       ugeom vdisk path create -f format -s size\n"
-	    "       ugeom geom path [-S sectorsize] {-t|-p provider}\n"
-	    "       ugeom stream path [-S sectorsize]\n"
+	    "       ugeom geom path [-E] [-S sectorsize] {-t|-p provider}\n"
+	    "       ugeom stream path [-E] [-S sectorsize]\n"
 	    "                    [-w [-i input] | [-f vmdks] [-o output]]\n"
 	    "                    [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
@@ -75,7 +75,8 @@ module_directory(void)
 }
 
 static void
-open_session(const char *path, bool writable, unsigned int size)
+open_session(const char *path, bool writable, unsigned int size,
+    unsigned int options)
 {
 	const char *directory, *detail;
 	int error;
@@ -83,7 +84,7 @@ open_session(const char *path, bool writable, unsigned int size)
 	directory = module_directory();
 	error = ugeom_load_modules(directory);
 	if (error == 0)
-		error = ugeom_open(path, writable, size);
+		error = ugeom_open_flags(path, writable, size, options);
 	if (error != 0) {
 		detail = ugeom_module_error();
 		if (detail != NULL)
@@ -221,6 +222,7 @@ main(int argc, char **argv)
 	char *command, *end;
 	off_t length, offset;
 	unsigned long size;
+	unsigned int options;
 	bool geom, inspect, stream, vmdks, writable;
 	int argind, ch, error, output;
 
@@ -231,7 +233,7 @@ main(int argc, char **argv)
 	input_path = output_path = NULL;
 	length = -1;
 	offset = -1;
-	size = 0;
+	options = size = 0;
 	vmdks = writable = false;
 	if (argc < 3 || argv[1][0] == '-' || argv[2][0] == '-')
 		usage();
@@ -244,7 +246,7 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+f:i:n:o:O:S:w" : geom ? "+S:hp:t" : "+S:");
+		    stream ? "+Ef:i:n:o:O:S:w" : geom ? "+ES:hp:t" : "+ES:");
 		if (ch == -1) {
 			argind = optind;
 			break;
@@ -253,6 +255,9 @@ main(int argc, char **argv)
 		if (ch == 'h' || ch == 'p' || ch == 't')
 			break;
 		switch (ch) {
+		case 'E':
+			options |= UGEOM_OPEN_EBR;
+			break;
 		case 'f':
 			if (strcmp(optarg, "vmdks") != 0)
 				errx(1, "unsupported stream output format: %s", optarg);
@@ -290,6 +295,8 @@ main(int argc, char **argv)
 		usage();
 	if (strcasecmp(command, "vdisk") == 0 &&
 	    strcmp(argv[0], "create") == 0) {
+		if (options != 0)
+			usage();
 		create_vdisk(path, argc, argv, size);
 		return (EXIT_SUCCESS);
 	}
@@ -332,7 +339,7 @@ main(int argc, char **argv)
 
 	if (!stream && !geom)
 		writable = ugeom_class_writable(command, argv[0]);
-	open_session(path, writable, size);
+	open_session(path, writable, size, options);
 	if (stream) {
 		error = ugeom_cli_stream(argc, argv, writable, inspect, offset,
 		    length, output, writable ? input_path : output_path, vmdks);

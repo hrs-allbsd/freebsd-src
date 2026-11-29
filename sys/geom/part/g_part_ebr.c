@@ -184,8 +184,79 @@ ebr_entry_link(struct g_part_table *table, uint32_t start, uint32_t end,
 	le32enc(buf + 12, end - start + 1);
 }
 
+static bool
+ebr_is_link(u_char type)
+{
+
+	return (type == DOSPTYP_EXT || type == DOSPTYP_EXTLBA);
+}
+
 static int
-ebr_parse_type(const char *type, u_char *dp_typ)
+ebr_check_standalone(const u_char *buf, const struct dos_partition ent[2],
+    uint32_t lba, uint32_t nsectors)
+{
+	uint64_t end;
+
+	if (le16dec(buf + DOSMAGICOFFSET) != DOSMAGIC ||
+	    memcmp(buf + DOSPARTOFF + 2 * DOSPARTSIZE,
+	    (const u_char[2 * DOSPARTSIZE]){ 0 }, 2 * DOSPARTSIZE) != 0)
+		return (EINVAL);
+	if (ent[0].dp_flag != 0 && ent[0].dp_flag != 0x80)
+		return (EINVAL);
+
+	/* An empty table or a forwarding record is valid only at LBA 0. */
+	if (ent[0].dp_typ == 0)
+		return (lba == 0 && ent[1].dp_typ == 0 ? 0 : EINVAL);
+	if (ent[0].dp_typ == DOSPTYP_EXT && ent[1].dp_typ == 0)
+		return (lba == 0 && ent[0].dp_start > 0 &&
+		    ent[0].dp_start < nsectors ? 0 : EINVAL);
+	if (ebr_is_link(ent[0].dp_typ) || ent[0].dp_typ == DOSPTYP_PMBR ||
+	    ent[0].dp_start == 0 || ent[0].dp_size == 0)
+		return (EINVAL);
+
+	end = (uint64_t)lba + ent[0].dp_start + ent[0].dp_size;
+	if (end > nsectors)
+		return (EINVAL);
+
+	/* The next record starts after this logical partition. */
+	if (ent[1].dp_typ != 0 && (!ebr_is_link(ent[1].dp_typ) ||
+	    ent[1].dp_flag != 0 || ent[1].dp_start < end ||
+	    ent[1].dp_start >= nsectors))
+		return (EINVAL);
+	return (0);
+}
+
+static int
+ebr_check_parent(struct g_part_table *table, struct g_consumer *cp)
+{
+	char type[64];
+	int error;
+#ifndef _KERNEL
+	int standalone;
+#endif
+
+	if (table->gpt_depth == 0) {
+#ifndef _KERNEL
+		error = g_getattr("PART::standalone_ebr", cp, &standalone);
+		if (error == 0 && standalone)
+			return (0);
+#endif
+		return (ENXIO);
+	}
+
+	error = g_getattr("PART::scheme", cp, &type);
+	if (error != 0)
+		return (error);
+	if (strcmp(type, "MBR") != 0)
+		return (ENXIO);
+	error = g_getattr("PART::type", cp, &type);
+	if (error != 0)
+		return (error);
+	return (strcmp(type, "ebr") == 0 ? 0 : ENXIO);
+}
+
+static int
+ebr_parse_type(const char *type, u_char *dp_typ, bool standalone)
 {
 	const char *alias;
 	char *endp;
@@ -195,6 +266,8 @@ ebr_parse_type(const char *type, u_char *dp_typ)
 	if (type[0] == '!') {
 		lt = strtol(type + 1, &endp, 0);
 		if (type[1] == '\0' || *endp != '\0' || lt <= 0 || lt >= 256)
+			return (EINVAL);
+		if (standalone && (ebr_is_link(lt) || lt == DOSPTYP_PMBR))
 			return (EINVAL);
 		*dp_typ = (u_char)lt;
 		return (0);
@@ -287,7 +360,8 @@ g_part_ebr_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
 	LIST_FOREACH(iter, &basetable->gpt_entry, gpe_entry)
 		idx++;
 	entry->ebr_compat_idx = idx;
-	return (ebr_parse_type(gpp->gpp_type, &entry->ent.dp_typ));
+	return (ebr_parse_type(gpp->gpp_type, &entry->ent.dp_typ,
+	    basetable->gpt_depth == 0));
 }
 
 static void
@@ -298,9 +372,11 @@ g_part_ebr_add_alias(struct g_part_table *table, struct g_provider *pp,
 
 	g_provider_add_alias(pp, "%s%s" EBRNAMFMT, pfx, g_part_separator,
 	    baseentry->gpe_index);
-	entry = (struct g_part_ebr_entry *)baseentry;
-	g_provider_add_alias(pp, "%.*s%u", (int)strlen(pfx) - 1, pfx,
-	    entry->ebr_compat_idx);
+	if (table->gpt_depth != 0) {
+		entry = (struct g_part_ebr_entry *)baseentry;
+		g_provider_add_alias(pp, "%.*s%u", (int)strlen(pfx) - 1, pfx,
+		    entry->ebr_compat_idx);
+	}
 }
 
 static struct g_provider *
@@ -312,16 +388,17 @@ g_part_ebr_new_provider(struct g_part_table *table, struct g_geom *gp,
 
 	pp = g_new_providerf(gp, "%s%s" EBRNAMFMT, pfx, g_part_separator,
 	    baseentry->gpe_index);
-	entry = (struct g_part_ebr_entry *)baseentry;
-	g_provider_add_alias(pp, "%.*s%u", (int)strlen(pfx) - 1, pfx,
-	    entry->ebr_compat_idx);
+	if (table->gpt_depth != 0) {
+		entry = (struct g_part_ebr_entry *)baseentry;
+		g_provider_add_alias(pp, "%.*s%u", (int)strlen(pfx) - 1, pfx,
+		    entry->ebr_compat_idx);
+	}
 	return (pp);
 }
 
 static int
 g_part_ebr_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 {
-	char type[64];
 	struct g_consumer *cp;
 	struct g_provider *pp;
 	uint32_t msize;
@@ -334,22 +411,19 @@ g_part_ebr_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 	if (pp->sectorsize > 4096)
 		return (ENXIO);
 
-	/* Check that we have a parent and that it's a MBR. */
-	if (basetable->gpt_depth == 0)
-		return (ENXIO);
-	cp = LIST_FIRST(&pp->consumers);
-	error = g_getattr("PART::scheme", cp, &type);
+	cp = LIST_FIRST(&basetable->gpt_gp->consumer);
+	error = ebr_check_parent(basetable, cp);
 	if (error != 0)
 		return (error);
-	if (strcmp(type, "MBR") != 0)
-		return (ENXIO);
-	error = g_getattr("PART::type", cp, &type);
-	if (error != 0)
-		return (error);
-	if (strcmp(type, "ebr") != 0)
-		return (ENXIO);
 
 	msize = MIN(pp->mediasize / pp->sectorsize, UINT32_MAX);
+	if (basetable->gpt_depth == 0) {
+		if (msize < 2 || msize > INT_MAX)
+			return (EINVAL);
+		/* Use sector-based indices, including for images from mkimg. */
+		basetable->gpt_sectors = 1;
+		basetable->gpt_heads = 1;
+	}
 	basetable->gpt_first = 0;
 	basetable->gpt_last = msize - 1;
 	basetable->gpt_entries = msize / basetable->gpt_sectors;
@@ -408,7 +482,8 @@ g_part_ebr_modify(struct g_part_table *basetable,
 
 	entry = (struct g_part_ebr_entry *)baseentry;
 	if (gpp->gpp_parms & G_PART_PARM_TYPE)
-		return (ebr_parse_type(gpp->gpp_type, &entry->ent.dp_typ));
+		return (ebr_parse_type(gpp->gpp_type, &entry->ent.dp_typ,
+		    basetable->gpt_depth == 0));
 	return (0);
 }
 
@@ -452,11 +527,12 @@ g_part_ebr_precheck(struct g_part_table *table, enum g_part_ctl req,
 static int
 g_part_ebr_probe(struct g_part_table *table, struct g_consumer *cp)
 {
-	char type[64];
+	struct dos_partition ent[2];
 	struct g_provider *pp;
 	u_char *buf, *p;
 	int error, index, res;
 	uint16_t magic;
+	uint64_t nsectors;
 
 	pp = cp->provider;
 
@@ -466,25 +542,26 @@ g_part_ebr_probe(struct g_part_table *table, struct g_consumer *cp)
 	if (pp->sectorsize > 4096)
 		return (ENXIO);
 
-	/* Check that we have a parent and that it's a MBR. */
-	if (table->gpt_depth == 0)
-		return (ENXIO);
-	error = g_getattr("PART::scheme", cp, &type);
+	error = ebr_check_parent(table, cp);
 	if (error != 0)
 		return (error);
-	if (strcmp(type, "MBR") != 0)
-		return (ENXIO);
-	/* Check that partition has type DOSPTYP_EBR. */
-	error = g_getattr("PART::type", cp, &type);
-	if (error != 0)
-		return (error);
-	if (strcmp(type, "ebr") != 0)
-		return (ENXIO);
 
 	/* Check that there's a EBR. */
 	buf = g_read_data(cp, 0L, pp->sectorsize, &error);
 	if (buf == NULL)
 		return (error);
+
+	if (table->gpt_depth == 0) {
+		nsectors = pp->mediasize / pp->sectorsize;
+		res = ENXIO;
+		if (nsectors < 2 || nsectors > INT_MAX)
+			goto out;
+		ebr_entry_decode(buf + DOSPARTOFF, ent);
+		ebr_entry_decode(buf + DOSPARTOFF + DOSPARTSIZE, ent + 1);
+		if (ebr_check_standalone(buf, ent, 0, nsectors) == 0)
+			res = G_PART_PROBE_PRI_HIGH;
+		goto out;
+	}
 
 	/* We goto out on mismatch. */
 	res = ENXIO;
@@ -523,6 +600,11 @@ g_part_ebr_read(struct g_part_table *basetable, struct g_consumer *cp)
 	table = (struct g_part_ebr_table *)basetable;
 	msize = MIN(pp->mediasize / pp->sectorsize, UINT32_MAX);
 
+	if (basetable->gpt_depth == 0) {
+		basetable->gpt_sectors = 1;
+		basetable->gpt_heads = 1;
+	}
+
 	lba = 0;
 	while (1) {
 		ofs = (off_t)lba * pp->sectorsize;
@@ -532,6 +614,12 @@ g_part_ebr_read(struct g_part_table *basetable, struct g_consumer *cp)
 
 		ebr_entry_decode(buf + DOSPARTOFF + 0 * DOSPARTSIZE, ent + 0);
 		ebr_entry_decode(buf + DOSPARTOFF + 1 * DOSPARTSIZE, ent + 1);
+
+		if (basetable->gpt_depth == 0 &&
+		    ebr_check_standalone(buf, ent, lba, msize) != 0) {
+			g_free(buf);
+			return (EINVAL);
+		}
 
 		/* The 3rd & 4th entries should be zeroes. */
 		if (le64dec(buf + DOSPARTOFF + 2 * DOSPARTSIZE) +
@@ -552,7 +640,7 @@ g_part_ebr_read(struct g_part_table *basetable, struct g_consumer *cp)
 			break;
 		}
 
-		if (ent[0].dp_typ == 5 && ent[1].dp_typ == 0) {
+		if (ent[0].dp_typ == DOSPTYP_EXT && ent[1].dp_typ == 0) {
 			lba = ent[0].dp_start;
 			g_free(buf);
 			continue;

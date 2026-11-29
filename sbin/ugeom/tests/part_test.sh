@@ -197,6 +197,86 @@ mkimg_mbr_ebr_body()
 	atf_check -o file:sector "$ugeom" stream image -n 512 "$provider"
 }
 
+atf_test_case standalone_ebr
+standalone_ebr_head()
+{
+	atf_set descr "Create and reopen a standalone EBR with explicit selection"
+}
+standalone_ebr_body()
+{
+	local sectorsize
+
+	ugeom_setup
+	for sectorsize in 512 4096; do
+		printf 'standalone EBR payload\n' > payload
+		atf_check truncate -s "$sectorsize" payload
+		atf_check truncate -s 2m image
+		atf_check -s not-exit:0 -e ignore "$ugeom" part image \
+		    -S "$sectorsize" create -s EBR disk0
+		atf_check -o ignore "$ugeom" part image -E -S "$sectorsize" \
+		    create -s EBR disk0
+		# Leave a forwarding EBR at LBA 0.
+		atf_check -o ignore "$ugeom" part image -E -S "$sectorsize" \
+		    add -b 4 -s 2 -t freebsd disk0
+		atf_check -o ignore "$ugeom" part image -E -S "$sectorsize" \
+		    add -b 6 -s 2 -t fat32 disk0
+		atf_check -o match:'disk0[+]00000005[[:space:]]+freebsd' \
+		    "$ugeom" part image -E -S "$sectorsize" show -p disk0
+		atf_check -o match:'disk0[+]00000007[[:space:]]+fat32' \
+		    "$ugeom" part image -E -S "$sectorsize" show -p disk0
+		atf_check "$ugeom" stream image -E -S "$sectorsize" -w \
+		    -i payload disk0+00000007
+		atf_check -o file:payload "$ugeom" stream image -E \
+		    -S "$sectorsize" disk0+00000007
+		atf_check -o ignore "$ugeom" part image -E -S "$sectorsize" \
+		    delete -i 5 disk0
+		atf_check -o file:payload "$ugeom" stream image -E \
+		    -S "$sectorsize" disk0+00000007
+		atf_check -o ignore "$ugeom" part image -E -S "$sectorsize" \
+		    destroy -F disk0
+	done
+}
+
+atf_test_case mkimg_standalone_ebr
+mkimg_standalone_ebr_head()
+{
+	atf_set descr "Open standalone EBR images from mkimg without changing MBR tasting"
+	atf_set require.progs mkimg
+}
+mkimg_standalone_ebr_body()
+{
+	local provider sectorsize
+
+	ugeom_setup
+	for sectorsize in 512 4096; do
+		printf 'standalone EBR payload\n' > payload
+		atf_check truncate -s "$sectorsize" payload
+		atf_check mkimg -S "$sectorsize" -s ebr -p freebsd:=payload \
+		    -p fat32:=payload -o image
+		atf_check -o save:table "$ugeom" part image -E \
+		    -S "$sectorsize" show -p disk0
+		atf_check -o match:'disk0[[:space:]]+EBR' cat table
+		provider=$(awk '$4 == "freebsd" { print $3 }' table)
+		atf_check -o file:payload "$ugeom" stream image -E \
+		    -S "$sectorsize" "$provider"
+		provider=$(awk '$4 == "fat32" { print $3 }' table)
+		atf_check -o file:payload "$ugeom" stream image -E \
+		    -S "$sectorsize" "$provider"
+
+		atf_check mkimg -S "$sectorsize" -s ebr -p freebsd:=payload \
+		    -o single
+		atf_check -o match:'disk0[[:space:]]+MBR' \
+		    "$ugeom" part single -S "$sectorsize" show -p disk0
+		atf_check -o file:payload "$ugeom" stream single -E \
+		    -S "$sectorsize" disk0+00000001
+
+		atf_check mkimg -S "$sectorsize" -s gpt -p freebsd-ufs:=payload \
+		    -o gpt
+		atf_check -o match:'disk0[[:space:]]+GPT' \
+		    "$ugeom" part gpt -E -S "$sectorsize" show -p disk0
+	done
+}
+
 atf_test_case bsd64_round_trip
 bsd64_round_trip_head()
 {
@@ -226,4 +306,6 @@ atf_init_test_cases()
 	atf_add_test_case mkimg_apm
 	atf_add_test_case mkimg_mbr_bsd
 	atf_add_test_case mkimg_mbr_ebr
+	atf_add_test_case standalone_ebr
+	atf_add_test_case mkimg_standalone_ebr
 }

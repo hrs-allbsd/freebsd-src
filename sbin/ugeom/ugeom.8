@@ -9,6 +9,7 @@
 .Sh SYNOPSIS
 .Nm
 .Ar class Ar path
+.Op Fl E
 .Op Fl S Ar sectorsize
 .Ar command Op Ar arguments
 .Nm
@@ -17,10 +18,12 @@
 .Fl s Ar size
 .Nm
 .Cm geom Ar path
+.Op Fl E
 .Op Fl S Ar sectorsize
 .Fl t | p Ar provider
 .Nm
 .Cm stream Ar path
+.Op Fl E
 .Op Fl S Ar sectorsize
 .Oo Fl w Oo Fl i Ar input Oc | Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
 .Op Fl O Ar offset
@@ -79,6 +82,31 @@ The
 .Fl S
 option selects a sector size between 512 and 4096 bytes, in powers of two.
 A disk device supplies its sector size.
+.Ss Standalone extended boot records
+Use
+.Fl E
+with a regular file containing a standalone EBR chain, such as an image
+intended for an extended partition.
+The option selects EBR interpretation for the root provider when the
+first record has an EBR layout.
+A single-record EBR may look like an MBR.
+Use the option only for files intended to contain standalone EBR.
+Specify it each time the file is opened, including for
+.Cm stream .
+To initialize an empty image, use
+.Cm part Ar path Fl E Cm create Fl s Cm EBR Ar disk0 .
+The partition index is the LBA of its EBR plus one.
+Each partition reserves at least one sector for its EBR before its
+payload.
+The image can contain at most 2147483647 logical sectors.
+.Pp
+For example, create a logical partition then list its provider:
+.Bd -literal -offset indent
+truncate -s 32m extended.img
+ugeom part extended.img -E create -s EBR disk0
+ugeom part extended.img -E add -t freebsd -b 0 -s 4096 disk0
+ugeom part extended.img -E show -p disk0
+.Ed
 .Ss Virtual disk creation
 The
 .Cm vdisk Ar path Cm create
