@@ -29,6 +29,8 @@ geom_vdisk_load="YES"
 .Fl s Ar size
 .Op Fl S Ar sectorsize
 .Op Fl P Ar physical-sector-size
+.Op Fl H Ar heads
+.Op Fl T Ar tracksize
 .Op Fl t Ar timestamp
 .Op Fl U Ar uuid
 .Ar backing-provider
@@ -89,6 +91,19 @@ The
 .Fl U Ar uuid
 option sets the VHD identifier to a non-zero UUID.
 By default, the current time and a generated UUID are used.
+.Pp
+For fixed or dynamic VHD and monolithic sparse VMDK images,
+.Fl H Ar heads
+sets the number of heads (1 to 255) and
+.Fl T Ar tracksize
+sets the number of sectors per track (1 to 63) in the image metadata.
+Omitted fields retain the format's automatically chosen values.
+When either option is specified, the cylinder count is calculated
+from the virtual capacity and the resulting heads and sectors per track.
+The count is rounded down and limited to 1 through 65535 for VHD or
+1 through 16383 for VMDK.
+The virtual capacity is unchanged.
+.Pp
 Use
 .Cm attach
 after creating the image.

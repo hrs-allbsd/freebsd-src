@@ -33,6 +33,7 @@ usage(void)
 	    "usage: ugeom class path [image-options] command [args]\n"
 	    "       ugeom vdisk path create -f format -s size\n"
 	    "                    [-S sectorsize] [-P physical-sector-size]\n"
+	    "                    [-H heads] [-T tracksize]\n"
 	    "                    [-t timestamp] [-U uuid]\n"
 	    "       ugeom geom path [image-options] {-t|-p provider}\n"
 	    "       ugeom stream path [image-options]\n"
@@ -114,8 +115,8 @@ open_session(const char *path, bool writable,
 
 static int
 create_vdisk_image(const char *path, const char *format, intmax_t size,
-    off_t backing_size, intmax_t logical, intmax_t physical,
-    const intmax_t *timestamp, const char *uuid)
+    off_t backing_size, intmax_t logical, intmax_t physical, intmax_t heads,
+    intmax_t track, const intmax_t *timestamp, const char *uuid)
 {
 	struct gctl_req *req;
 	struct stat st;
@@ -175,6 +176,10 @@ create_vdisk_image(const char *path, const char *format, intmax_t size,
 		if (physical != 0)
 			gctl_ro_param(req, "physsectorsize", sizeof(physical),
 			    &physical);
+		if (heads != 0)
+			gctl_ro_param(req, "heads", sizeof(heads), &heads);
+		if (track != 0)
+			gctl_ro_param(req, "track", sizeof(track), &track);
 		if (timestamp != NULL)
 			gctl_ro_param(req, "timestamp", sizeof(*timestamp),
 			    timestamp);
@@ -208,19 +213,25 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 {
 	const char *format, *uuid;
 	const intmax_t *timestamp;
-	intmax_t logical, physical, timestamp_value;
+	intmax_t heads, logical, physical, timestamp_value, track;
 	int64_t size, seconds;
 	enum vdisk_format create_format;
 	int ch, error;
 
 	format = uuid = NULL;
 	timestamp = NULL;
-	logical = physical = size = 0;
+	heads = logical = physical = size = track = 0;
 	optind = optreset = 1;
-	while ((ch = getopt(argc, argv, "+f:P:s:S:t:U:")) != -1) {
+	while ((ch = getopt(argc, argv, "+f:H:P:s:S:t:T:U:")) != -1) {
 		switch (ch) {
 		case 'f':
 			format = optarg;
+			break;
+		case 'H':
+			heads = parse_geometry(optarg, 255, "head count");
+			break;
+		case 'T':
+			track = parse_geometry(optarg, 63, "sectors per track");
 			break;
 		case 'P':
 			physical = parse_geometry(optarg, 4096,
@@ -267,9 +278,11 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 	if (logical != 0 && size % logical != 0)
 		errx(1, "virtual disk capacity must be a multiple of the "
 		    "logical sector size");
+	if ((heads != 0 || track != 0) && !g_vdisk_create_has_chs(create_format))
+		errx(1, "CHS options require VHD or VMDK creation");
 	error = create_vdisk_image(path, format, size,
 	    g_vdisk_create_size(size, create_format, logical != 0 ? logical : 512),
-	    logical, physical, timestamp, uuid);
+	    logical, physical, heads, track, timestamp, uuid);
 	if (error != 0)
 		errc(1, error, "%s", path);
 }

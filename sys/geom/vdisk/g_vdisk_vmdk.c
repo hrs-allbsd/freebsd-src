@@ -50,20 +50,26 @@ vmdk_create_directory(struct g_consumer *cp, uint64_t directory,
 }
 
 int
-g_vdisk_create_vmdk(struct g_consumer *cp, uint64_t size)
+g_vdisk_create_vmdk(struct g_consumer *cp, uint64_t size, unsigned int heads,
+    unsigned int track)
 {
 	struct vmdk_header hdr;
 	struct vmdk_layout layout;
 	char descriptor[VMDK_SECTOR_SIZE] = { 0 };
 	uint64_t sectors;
+	unsigned int cylinders;
 	int error, length;
 
 	sectors = size / VMDK_SECTOR_SIZE;
 	layout = vmdk_create_layout(size);
+	if (heads == 0)
+		heads = 16;
+	if (track == 0)
+		track = 63;
+	cylinders = MAX(1, MIN(sectors / (heads * track), 16383));
 	length = snprintf(descriptor, sizeof(descriptor), vmdk_desc_fmt,
 	    1, arc4random(), "monolithicSparse", (uintmax_t)sectors, "",
-	    (unsigned)MAX(1, MIN(sectors / (16 * 63), 16383)), 16U, 63U,
-	    "");
+	    cylinders, heads, track, "");
 	if (length < 0 || (size_t)length >= sizeof(descriptor))
 		return (EINVAL);
 

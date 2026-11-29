@@ -21,6 +21,8 @@
 .Fl s Ar size
 .Op Fl S Ar sectorsize
 .Op Fl P Ar physical-sector-size
+.Op Fl H Ar heads
+.Op Fl T Ar tracksize
 .Op Fl t Ar timestamp
 .Op Fl U Ar uuid
 .Nm
@@ -204,6 +206,17 @@ sets the VHD identifier.
 See
 .Xr gvdisk 8
 for the accepted values.
+For fixed or dynamic VHD and monolithic sparse VMDK images,
+specify
+.Fl H
+and
+.Fl T
+after
+.Cm create
+to set the heads and sectors per track stored in the container.
+See
+.Xr gvdisk 8
+for the geometry calculation and limits.
 The destination must be a new file on a file system that supports
 hard links.
 Use the

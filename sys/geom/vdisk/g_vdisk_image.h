@@ -79,7 +79,8 @@ int	g_vdisk_update(const struct vdisk_image *, uint64_t, const void *,
 	    size_t);
 int	g_vdisk_append(struct vdisk_image *, uint64_t, uint64_t, uint64_t,
 	    uint64_t *);
-int	g_vdisk_create_vhd(struct g_consumer *, uint64_t, bool,
+int	g_vdisk_create_vhd(struct g_consumer *, uint64_t, bool, unsigned int,
+	    unsigned int,
 	    const intmax_t *, const struct uuid *);
 int	g_vdisk_open_vhd(struct vdisk_image *);
 int	g_vdisk_write_vhd(struct vdisk_image *, uint64_t, void *, size_t,
@@ -98,7 +99,8 @@ int	g_vdisk_write_vhdx(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);
 int	g_vdisk_map_vhdx(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
-int	g_vdisk_create_vmdk(struct g_consumer *, uint64_t);
+int	g_vdisk_create_vmdk(struct g_consumer *, uint64_t, unsigned int,
+	    unsigned int);
 int	g_vdisk_open_vmdk(struct vdisk_image *, const uint8_t *);
 int	g_vdisk_write_vmdk(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);

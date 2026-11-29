@@ -62,7 +62,8 @@ vhd_create_bat(struct g_consumer *cp, uint64_t size)
 
 int
 g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic,
-    const intmax_t *timestamp, const struct uuid *uuid)
+    unsigned int heads, unsigned int sectors, const intmax_t *timestamp,
+    const struct uuid *uuid)
 {
 	struct vhd_geom geom;
 	uint8_t footer[VHD_SECTOR_SIZE], id[16];
@@ -89,6 +90,14 @@ g_vdisk_create_vhd(struct g_consumer *cp, uint64_t size, bool dynamic,
 #endif
 	vhd_default_geometry(MIN(size / VHD_SECTOR_SIZE,
 	    UINT64_C(65535) * 16 * 255), &geom);
+	if (heads != 0 || sectors != 0) {
+		if (heads != 0)
+			geom.heads = heads;
+		if (sectors != 0)
+			geom.sectors = sectors;
+		geom.cylinders = MAX(1, MIN(UINT16_MAX, size / VHD_SECTOR_SIZE /
+		    (geom.heads * geom.sectors)));
+	}
 	vhd_encode_footer(footer, size,
 	    dynamic ? VHD_DISK_TYPE_DYNAMIC : VHD_DISK_TYPE_FIXED,
 	    dynamic ? VHD_SECTOR_SIZE : UINT64_MAX, &geom, now - VHD_EPOCH,

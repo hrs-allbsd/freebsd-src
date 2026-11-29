@@ -578,6 +578,46 @@ vmdk_zero_write_body()
 	    -n 1024 disk0 vdisk
 }
 
+atf_test_case create_container_chs
+create_container_chs_head()
+{
+	atf_set descr "Store creation geometry in VHD and VMDK containers"
+	atf_set require.user unprivileged
+}
+create_container_chs_body()
+{
+	local format
+
+	ugeom_setup
+	for format in vhdf vhd vmdk; do
+		atf_check "$ugeom" vdisk "disk.$format" create -f "$format" \
+		    -s 8M -H 8 -T 32
+		atf_check -o match:'^Mediasize: 8388608$' "$ugeom" stream \
+		    "disk.$format" disk0 vdisk inspect
+	done
+	for format in vhdf vhd; do
+		atf_check -o save:footer tail -c 512 "disk.$format"
+		atf_check -o inline:00400820 hexdump -v -s 56 -n 4 \
+		    -e '1/1 "%02x"' footer
+	done
+	atf_check -o file:footer dd if=disk.vhd bs=512 count=1 status=none
+	atf_check -o save:desc dd if=disk.vmdk bs=512 skip=1 count=1 status=none
+	atf_check -o ignore grep -aFx 'ddb.geometry.cylinders = "64"' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.heads = "8"' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.sectors = "32"' desc
+
+	atf_check "$ugeom" vdisk partial.vhd create -f vhd -s 8M -H 8
+	atf_check -o inline:00780811 hexdump -v -s 56 -n 4 \
+	    -e '1/1 "%02x"' partial.vhd
+	atf_check -s not-exit:0 -e match:'CHS options require VHD or VMDK' \
+	    "$ugeom" vdisk invalid create -f vhdx -s 8M -H 8
+	atf_check -s not-exit:0 -e match:'invalid sectors per track' \
+	    "$ugeom" vdisk invalid create -f vmdk -s 8M -T 64
+	atf_check -s not-exit:0 -e match:'invalid head count' \
+	    "$ugeom" vdisk invalid create -f vhd -s 8M -H 256
+	atf_check test ! -e invalid
+}
+
 atf_test_case export_vmdks
 export_vmdks_head()
 {
@@ -622,5 +662,6 @@ atf_init_test_cases()
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
 	atf_add_test_case vmdk_zero_write
+	atf_add_test_case create_container_chs
 	atf_add_test_case export_vmdks
 }

@@ -76,6 +76,14 @@ g_vdisk_create_format(const char *name, enum vdisk_format *format)
 }
 
 static inline bool
+g_vdisk_create_has_chs(enum vdisk_format format)
+{
+
+	return (format == VDISK_VHDF || format == VDISK_VHD ||
+	    format == VDISK_VMDK);
+}
+
+static inline bool
 g_vdisk_vhdx_sectors(intmax_t logical, intmax_t physical)
 {
 
