@@ -10,7 +10,9 @@
 .Nm
 .Ar class Ar path
 .Op Fl E
+.Op Fl H Ar heads
 .Op Fl S Ar sectorsize
+.Op Fl T Ar tracksize
 .Ar command Op Ar arguments
 .Nm
 .Cm vdisk Ar path Cm create
@@ -19,12 +21,16 @@
 .Nm
 .Cm geom Ar path
 .Op Fl E
+.Op Fl H Ar heads
 .Op Fl S Ar sectorsize
+.Op Fl T Ar tracksize
 .Fl t | p Ar provider
 .Nm
 .Cm stream Ar path
 .Op Fl E
+.Op Fl H Ar heads
 .Op Fl S Ar sectorsize
+.Op Fl T Ar tracksize
 .Oo Fl w Oo Fl i Ar input Oc | Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
 .Op Fl O Ar offset
 .Op Fl n Ar bytes
@@ -82,6 +88,26 @@ The
 .Fl S
 option selects a sector size between 512 and 4096 bytes, in powers of two.
 A disk device supplies its sector size.
+.Ss Firmware geometry
+Use
+.Fl H Ar heads
+and
+.Fl T Ar tracksize
+to supply cylinder-head-sector (CHS) geometry for a regular file.
+Specify 1 to 255 heads and 1 to 63 logical sectors per track.
+If only one option is given, the other value defaults to 1.
+With both options omitted, GEOM PART derives the geometry as usual.
+The options apply to one invocation.
+Repeat the same geometry when editing an existing image whose
+partitioning scheme uses CHS values, such as MBR.
+.Pp
+For example, create an MBR and add a partition using 16 heads and 32
+sectors per track:
+.Bd -literal -offset indent
+truncate -s 32m mbr.img
+ugeom part mbr.img -H 16 -T 32 create -s MBR disk0
+ugeom part mbr.img -H 16 -T 32 add -t freebsd -b 576 -s 64 disk0
+.Ed
 .Ss Standalone extended boot records
 Use
 .Fl E

@@ -18,6 +18,13 @@ struct ugeom_provider_info {
 
 #define	UGEOM_OPEN_EBR	0x01	/* Interpret the root file as standalone EBR. */
 
+struct ugeom_open_options {
+	unsigned int sectorsize;
+	unsigned int fwheads;
+	unsigned int fwsectors;
+	unsigned int flags;
+};
+
 /*
  * One session per process. Callers serialize lifecycle, control and provider
  * operations. ugeom_open() opens and owns an fd for path on success.
@@ -27,6 +34,8 @@ int	ugeom_load_modules(const char *);
 const char *ugeom_module_error(void);
 int	ugeom_open(const char *, bool, unsigned int);
 int	ugeom_open_flags(const char *, bool, unsigned int, unsigned int);
+int	ugeom_open_with_options(const char *, bool,
+	    const struct ugeom_open_options *);
 int	ugeom_close(void);
 bool	ugeom_active(void);
 int	ugeom_issue(struct gctl_req *);

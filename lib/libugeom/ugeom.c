@@ -28,6 +28,8 @@ static struct {
 	off_t stripesize;
 	off_t stripeoffset;
 	unsigned int sectorsize;
+	unsigned int fwheads;
+	unsigned int fwsectors;
 	struct g_geom *root;
 } disk = { .fd = -1 };
 
@@ -136,7 +138,10 @@ ugeom_start(struct bio *bp)
 	case BIO_GETATTR:
 		if (g_handleattr_int(bp, "GEOM::candelete", 0) ||
 		    g_handleattr_int(bp, "PART::standalone_ebr",
-		    disk.standalone_ebr))
+		    disk.standalone_ebr) ||
+		    (disk.fwheads != 0 &&
+		    (g_handleattr_int(bp, "GEOM::fwheads", disk.fwheads) ||
+		    g_handleattr_int(bp, "GEOM::fwsectors", disk.fwsectors))))
 			return;
 		/* FALLTHROUGH */
 	default:
@@ -266,13 +271,29 @@ ugeom_open(const char *path, bool writable, unsigned int sectorsize)
 
 int
 ugeom_open_flags(const char *path, bool writable, unsigned int sectorsize,
-    unsigned int options)
+    unsigned int flags)
+{
+	const struct ugeom_open_options options = {
+		.sectorsize = sectorsize,
+		.flags = flags,
+	};
+
+	return (ugeom_open_with_options(path, writable, &options));
+}
+
+int
+ugeom_open_with_options(const char *path, bool writable,
+    const struct ugeom_open_options *options)
 {
 	struct stat st;
+	bool fixed_geometry;
 	int error, fd, flags;
 
-	if (path == NULL || (options & ~UGEOM_OPEN_EBR) != 0)
+	if (path == NULL || options == NULL ||
+	    (options->flags & ~UGEOM_OPEN_EBR) != 0 ||
+	    options->fwheads > 255 || options->fwsectors > 63)
 		return (EINVAL);
+	fixed_geometry = options->fwheads != 0 || options->fwsectors != 0;
 	if (started)
 		return (EBUSY);
 	fd = open(path, (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC |
@@ -287,16 +308,18 @@ ugeom_open_flags(const char *path, bool writable, unsigned int sectorsize,
 		if (flock(fd, (writable ? LOCK_EX : LOCK_SH) | LOCK_NB) == -1)
 			goto fail_errno;
 		disk.size = st.st_size;
-		disk.sectorsize = sectorsize != 0 ? sectorsize : 512;
+		disk.sectorsize = options->sectorsize != 0 ?
+		    options->sectorsize : 512;
 	} else if (disk.device) {
-		if ((options & UGEOM_OPEN_EBR) != 0)
+		if (fixed_geometry || (options->flags & UGEOM_OPEN_EBR) != 0)
 			goto invalid;
 		if (ioctl(fd, DIOCGMEDIASIZE, &disk.size) == -1 ||
 		    ioctl(fd, DIOCGSECTORSIZE, &disk.sectorsize) == -1)
 			goto fail_errno;
 		(void)ioctl(fd, DIOCGSTRIPESIZE, &disk.stripesize);
 		(void)ioctl(fd, DIOCGSTRIPEOFFSET, &disk.stripeoffset);
-		if (sectorsize != 0 && sectorsize != disk.sectorsize)
+		if (options->sectorsize != 0 &&
+		    options->sectorsize != disk.sectorsize)
 			goto invalid;
 	} else {
 		goto invalid;
@@ -318,7 +341,9 @@ ugeom_open_flags(const char *path, bool writable, unsigned int sectorsize,
 
 	disk.fd = fd;
 	disk.writable = writable;
-	disk.standalone_ebr = (options & UGEOM_OPEN_EBR) != 0;
+	disk.standalone_ebr = (options->flags & UGEOM_OPEN_EBR) != 0;
+	disk.fwheads = fixed_geometry ? MAX(1U, options->fwheads) : 0;
+	disk.fwsectors = fixed_geometry ? MAX(1U, options->fwsectors) : 0;
 	started = true;
 	error = g_modevent(NULL, MOD_LOAD, &root_class);
 	if (error == 0)

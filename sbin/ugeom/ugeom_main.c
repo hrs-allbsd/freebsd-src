@@ -30,14 +30,15 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: ugeom class path [-E] [-S sectorsize] command [args]\n"
+	    "usage: ugeom class path [image-options] command [args]\n"
 	    "       ugeom vdisk path create -f format -s size\n"
-	    "       ugeom geom path [-E] [-S sectorsize] {-t|-p provider}\n"
-	    "       ugeom stream path [-E] [-S sectorsize]\n"
+	    "       ugeom geom path [image-options] {-t|-p provider}\n"
+	    "       ugeom stream path [image-options]\n"
 	    "                    [-w [-i input] | [-f vmdks] [-o output]]\n"
 	    "                    [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
-	    "                    [inspect [--libxo options]]\n");
+	    "                    [inspect [--libxo options]]\n"
+	    "image-options: [-E] [-H heads] [-S sectorsize] [-T tracksize]\n");
 	exit(1);
 }
 
@@ -53,6 +54,19 @@ parse_bytes(const char *value)
 	    bytes > OFF_MAX)
 		errx(1, "invalid byte count '%s'", value);
 	return ((off_t)bytes);
+}
+
+static unsigned int
+parse_geometry(const char *value, unsigned int maximum, const char *quantity)
+{
+	const char *error;
+	long long number;
+
+	number = strtonum(value, 1, maximum, &error);
+	if (error != NULL)
+		errx(1, "invalid %s '%s' (expected 1 to %u)", quantity, value,
+		    maximum);
+	return (number);
 }
 
 static void
@@ -75,8 +89,8 @@ module_directory(void)
 }
 
 static void
-open_session(const char *path, bool writable, unsigned int size,
-    unsigned int options)
+open_session(const char *path, bool writable,
+    const struct ugeom_open_options *options)
 {
 	const char *directory, *detail;
 	int error;
@@ -84,7 +98,7 @@ open_session(const char *path, bool writable, unsigned int size,
 	directory = module_directory();
 	error = ugeom_load_modules(directory);
 	if (error == 0)
-		error = ugeom_open_flags(path, writable, size, options);
+		error = ugeom_open_with_options(path, writable, options);
 	if (error != 0) {
 		detail = ugeom_module_error();
 		if (detail != NULL)
@@ -217,12 +231,12 @@ create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
 int
 main(int argc, char **argv)
 {
+	struct ugeom_open_options options = { 0 };
 	const char *input_path, *output_path, *path;
 	char geom_name[] = "geom";
 	char *command, *end;
 	off_t length, offset;
 	unsigned long size;
-	unsigned int options;
 	bool geom, inspect, stream, vmdks, writable;
 	int argind, ch, error, output;
 
@@ -233,7 +247,6 @@ main(int argc, char **argv)
 	input_path = output_path = NULL;
 	length = -1;
 	offset = -1;
-	options = size = 0;
 	vmdks = writable = false;
 	if (argc < 3 || argv[1][0] == '-' || argv[2][0] == '-')
 		usage();
@@ -246,7 +259,8 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+Ef:i:n:o:O:S:w" : geom ? "+ES:hp:t" : "+ES:");
+		    stream ? "+Ef:H:i:n:o:O:S:T:w" :
+		    geom ? "+EH:S:T:hp:t" : "+EH:S:T:");
 		if (ch == -1) {
 			argind = optind;
 			break;
@@ -256,12 +270,15 @@ main(int argc, char **argv)
 			break;
 		switch (ch) {
 		case 'E':
-			options |= UGEOM_OPEN_EBR;
+			options.flags |= UGEOM_OPEN_EBR;
 			break;
 		case 'f':
 			if (strcmp(optarg, "vmdks") != 0)
 				errx(1, "unsupported stream output format: %s", optarg);
 			vmdks = true;
+			break;
+		case 'H':
+			options.fwheads = parse_geometry(optarg, 255, "head count");
 			break;
 		case 'i':
 			input_path = optarg;
@@ -281,6 +298,11 @@ main(int argc, char **argv)
 			if (errno != 0 || end == optarg || *end != '\0' ||
 			    size < 512 || size > 4096 || (size & (size - 1)) != 0)
 				usage();
+			options.sectorsize = size;
+			break;
+		case 'T':
+			options.fwsectors = parse_geometry(optarg, 63,
+			    "sectors per track");
 			break;
 		case 'w':
 			writable = true;
@@ -295,9 +317,10 @@ main(int argc, char **argv)
 		usage();
 	if (strcasecmp(command, "vdisk") == 0 &&
 	    strcmp(argv[0], "create") == 0) {
-		if (options != 0)
+		if (options.flags != 0 || options.fwheads != 0 ||
+		    options.fwsectors != 0)
 			usage();
-		create_vdisk(path, argc, argv, size);
+		create_vdisk(path, argc, argv, options.sectorsize);
 		return (EXIT_SUCCESS);
 	}
 	inspect = stream && ugeom_stream_inspect(argc, argv);
@@ -339,7 +362,7 @@ main(int argc, char **argv)
 
 	if (!stream && !geom)
 		writable = ugeom_class_writable(command, argv[0]);
-	open_session(path, writable, size, options);
+	open_session(path, writable, &options);
 	if (stream) {
 		error = ugeom_cli_stream(argc, argv, writable, inspect, offset,
 		    length, output, writable ? input_path : output_path, vmdks);

@@ -176,6 +176,34 @@ mkimg_mbr_bsd_body()
 	atf_check -o file:sector "$ugeom" stream image -n 512 disk0s1a
 }
 
+atf_test_case mbr_chs
+mbr_chs_head()
+{
+	atf_set descr "Use the specified CHS geometry in an MBR partition entry"
+	atf_set require.progs "$(atf_config_get mkimg_prog mkimg) dd truncate"
+}
+mbr_chs_body()
+{
+	local mkimg
+
+	ugeom_setup
+	mkimg=$(atf_config_get mkimg_prog mkimg)
+	atf_check truncate -s 32m image
+	atf_check -s not-exit:0 -e match:'invalid head count' \
+	    "$ugeom" part image -H 256 create -s MBR disk0
+	atf_check -s not-exit:0 -e match:'invalid sectors per track' \
+	    "$ugeom" part image -T 64 create -s MBR disk0
+	atf_check -o ignore "$ugeom" part image -H 16 -T 32 create -s MBR disk0
+	atf_check -o ignore "$ugeom" part image -H 16 -T 32 \
+	    add -t freebsd -b 576 -s 64 disk0
+	atf_check "$mkimg" -s mbr -H 16 -T 32 -c 32M \
+	    -p freebsd::32k:294912 -o reference
+	atf_check -o save:entry dd if=reference bs=1 skip=446 count=16 status=none
+	atf_check -o file:entry dd if=image bs=1 skip=446 count=16 status=none
+	atf_check -o match:'^Mediasize: 32768$' \
+	    "$ugeom" stream image -H 16 -T 32 disk0s1 inspect
+}
+
 atf_test_case mkimg_mbr_ebr
 mkimg_mbr_ebr_head()
 {
@@ -305,6 +333,7 @@ atf_init_test_cases()
 	atf_add_test_case apm_round_trip
 	atf_add_test_case mkimg_apm
 	atf_add_test_case mkimg_mbr_bsd
+	atf_add_test_case mbr_chs
 	atf_add_test_case mkimg_mbr_ebr
 	atf_add_test_case standalone_ebr
 	atf_add_test_case mkimg_standalone_ebr
