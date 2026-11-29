@@ -1096,7 +1096,8 @@ restart:
 		 * addresses, mark it off-link. This will be done automatically
 		 * after unlinking if no address references remain.
 		 */
-		if (pr->ndpr_vltime == ND6_INFINITE_LIFETIME ||
+		if (pr->ndpr_flushing ||
+		    pr->ndpr_vltime == ND6_INFINITE_LIFETIME ||
 		    time_uptime - pr->ndpr_lastupdate <= pr->ndpr_vltime)
 			continue;
 
@@ -1139,12 +1140,17 @@ regen_tmpaddr(struct in6_ifaddr *ia6)
 	struct ifaddr *ifa;
 	struct ifnet *ifp;
 	struct in6_ifaddr *public_ifa6 = NULL;
+	struct nd_prefix *pr;
+	bool usable;
 
 	NET_EPOCH_ASSERT();
 
-	/* ignore detached prefixes */
-	if (ia6->ia6_ndpr == NULL ||
-	    (ia6->ia6_ndpr->ndpr_stateflags & NDPRF_DETACHED) != 0)
+	ND6_RLOCK();
+	pr = ia6->ia6_ndpr;
+	usable = pr != NULL && !pr->ndpr_flushing &&
+	    (pr->ndpr_stateflags & NDPRF_DETACHED) == 0;
+	ND6_RUNLOCK();
+	if (!usable)
 		return (false);
 
 	ifp = ia6->ia_ifa.ifa_ifp;
@@ -1162,7 +1168,7 @@ regen_tmpaddr(struct in6_ifaddr *ia6)
 			continue;
 
 		/* ignore autoconf addresses with different prefixes. */
-		if (it6->ia6_ndpr != ia6->ia6_ndpr)
+		if (it6->ia6_ndpr != pr)
 			continue;
 
 		/*
@@ -1678,6 +1684,74 @@ nd6_subscription_cb(struct rib_head *rnh, struct rib_cmd_info *rc, void *arg)
 		check_release_defrouter(rc, NULL);
 }
 
+static void
+nd6_flush_prefixes(void)
+{
+	struct epoch_tracker et;
+	struct in6_ifaddr *ia;
+	struct nd_prefix *pr;
+	bool pending = false, remove;
+
+	/* Keep the batch visible to prevent fresh associations with it. */
+	ND6_WLOCK();
+	LIST_FOREACH(pr, &V_nd_prefix, ndpr_entry) {
+		if (ND6_PREFIX_WITH_ROUTER(pr)) {
+			pr->ndpr_flushing = true;
+			pending = true;
+		}
+	}
+	ND6_WUNLOCK();
+
+	if (!pending)
+		return;
+
+	/* Finish RA input and temporary address creation already in progress. */
+	NET_EPOCH_WAIT();
+	for (;;) {
+		ND6_RLOCK();
+		LIST_FOREACH(pr, &V_nd_prefix, ndpr_entry) {
+			if (pr->ndpr_flushing)
+				break;
+		}
+		ND6_RUNLOCK();
+		if (pr == NULL)
+			break;
+
+		for (;;) {
+			NET_EPOCH_ENTER(et);
+			ND6_RLOCK();
+			CK_STAILQ_FOREACH(ia, &V_in6_ifaddrhead, ia_link) {
+				if (ia->ia6_ndpr == pr &&
+				    (ia->ia6_flags & IN6_IFF_AUTOCONF) != 0 &&
+				    ifa_try_ref(&ia->ia_ifa))
+					break;
+			}
+			ND6_RUNLOCK();
+			NET_EPOCH_EXIT(et);
+			if (ia == NULL)
+				break;
+
+			in6_purge_prefix_addr(ia);
+			ifa_free(&ia->ia_ifa);
+		}
+
+		/* A timer may have removed an address from the list already. */
+		NET_EPOCH_WAIT();
+		ND6_WLOCK();
+		remove = (pr->ndpr_addrcnt == 0);
+		if (remove)
+			nd6_prefix_unlink(pr, NULL);
+		else {
+			/* Preserve the prefix and route needed by manual addresses. */
+			nd6_prefix_clear_routers(pr);
+			pr->ndpr_flushing = false;
+		}
+		ND6_WUNLOCK();
+		if (remove)
+			nd6_prefix_del(pr);
+	}
+}
+
 int
 nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 {
@@ -1833,36 +1907,8 @@ nd6_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp)
 		defrouter_select_fib(RT_ALL_FIBS);
 		break;
 	case SIOCSPFXFLUSH_IN6:
-	{
-		/* flush all the prefix advertised by routers */
-		struct in6_ifaddr *ia, *ia_next;
-		struct nd_prefix *pr, *next;
-		struct nd_prhead prl;
-
-		LIST_INIT(&prl);
-
-		ND6_WLOCK();
-		LIST_FOREACH_SAFE(pr, &V_nd_prefix, ndpr_entry, next) {
-			if (ND6_PREFIX_WITH_ROUTER(pr))
-				nd6_prefix_unlink(pr, &prl);
-		}
-		ND6_WUNLOCK();
-
-		while ((pr = LIST_FIRST(&prl)) != NULL) {
-			LIST_REMOVE(pr, ndpr_entry);
-			/* XXXRW: in6_ifaddrhead locking. */
-			CK_STAILQ_FOREACH_SAFE(ia, &V_in6_ifaddrhead, ia_link,
-			    ia_next) {
-				if ((ia->ia6_flags & IN6_IFF_AUTOCONF) == 0)
-					continue;
-
-				if (ia->ia6_ndpr == pr)
-					in6_purgeaddr(&ia->ia_ifa);
-			}
-			nd6_prefix_del(pr);
-		}
+		nd6_flush_prefixes();
 		break;
-	}
 	case SIOCSRTRFLUSH_IN6:
 	{
 		/* flush all the default routers */

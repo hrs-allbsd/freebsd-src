@@ -222,6 +222,7 @@ struct nd_prefix {
 	/* list of routers that advertise the prefix: */
 	LIST_HEAD(pr_rtrhead, nd_pfxrouter) ndpr_advrtrs;
 	u_char	ndpr_plen;
+	bool	ndpr_flushing;	/* ND6 lock */
 	int	ndpr_addrcnt;	/* count of derived addresses */
 	volatile u_int ndpr_refcnt;
 };
@@ -407,6 +408,7 @@ void nd6_defrouter_init(void);
 int nd6_prelist_add(struct nd_prefixctl *, struct nd_prefix **);
 void nd6_prefix_unlink(struct nd_prefix *, struct nd_prhead *);
 void nd6_prefix_del(struct nd_prefix *);
+void nd6_prefix_clear_routers(struct nd_prefix *);
 void nd6_prefix_ref(struct nd_prefix *);
 void nd6_prefix_rele(struct nd_prefix *);
 int nd6_prefix_offlink(struct nd_prefix *);

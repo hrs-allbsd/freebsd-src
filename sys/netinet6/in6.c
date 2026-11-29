@@ -392,7 +392,7 @@ static struct sx in6_control_sx;
 SX_SYSINIT(in6_control_sx, &in6_control_sx, "in6_control");
 
 static int
-in6_delete_ifa(struct in6_ifaddr *ia)
+in6_delete_ifa(struct in6_ifaddr *ia, bool purge_prefix)
 {
 	bool claimed;
 
@@ -403,7 +403,10 @@ in6_delete_ifa(struct in6_ifaddr *ia)
 	if (!claimed)
 		return (EADDRNOTAVAIL);
 
-	in6_purgeifaddr(ia);
+	if (purge_prefix)
+		in6_purgeifaddr(ia);
+	else
+		in6_purgeaddr(&ia->ia_ifa);
 	in6_addr_event_notify(ia->ia_ifp, ia, IFADDR_EVENT_DEL);
 	return (0);
 }
@@ -538,7 +541,15 @@ in6_control_ioctl(u_long cmd, void *data,
 	case SIOCGIFINFO_IN6:
 	case SIOCGNBRINFO_IN6:
 	case SIOCGDEFIFACE_IN6:
-		return (nd6_ioctl(cmd, data, ifp));
+		if (cmd != SIOCSPFXFLUSH_IN6)
+			return (nd6_ioctl(cmd, data, ifp));
+
+		sx_xlock(&ifnet_detach_sxlock);
+		sx_xlock(&in6_control_sx);
+		error = nd6_ioctl(cmd, data, ifp);
+		sx_xunlock(&in6_control_sx);
+		sx_xunlock(&ifnet_detach_sxlock);
+		return (error);
 
 #ifdef COMPAT_FREEBSD32
 	case SIOCGDEFIFACE32_IN6:
@@ -805,7 +816,7 @@ in6_control_ioctl(u_long cmd, void *data,
 		goto out;
 
 	case SIOCDIFADDR_IN6:
-		error = in6_delete_ifa(ia);
+		error = in6_delete_ifa(ia, true);
 		goto out;
 
 	default:
@@ -1482,6 +1493,7 @@ in6_addifaddr(struct ifnet *ifp, struct in6_aliasreq *ifra, struct in6_ifaddr *i
 	struct nd_prefix *pr;
 	int carp_attached = 0;
 	int error;
+	bool first = false;
 
 	/*
 	 * Check if bridge wants to allow adding addrs to member interfaces.
@@ -1602,18 +1614,21 @@ in6_addifaddr(struct ifnet *ifp, struct in6_aliasreq *ifra, struct in6_ifaddr *i
 		ND6_WUNLOCK();
 	}
 
-	/* relate the address to the prefix */
+	/* Relate the address to the prefix. */
+	ND6_WLOCK();
 	if (ia->ia6_ndpr == NULL) {
 		ia->ia6_ndpr = pr;
-		pr->ndpr_addrcnt++;
-
+		first = (++pr->ndpr_addrcnt == 1);
+	}
+	ND6_WUNLOCK();
+	if (first) {
 		/*
 		 * If this is the first autoconf address from the
 		 * prefix, create a temporary address as well
 		 * (when required).
 		 */
 		if ((ia->ia6_flags & IN6_IFF_AUTOCONF) &&
-		    V_ip6_use_tempaddr && pr->ndpr_addrcnt == 1) {
+		    V_ip6_use_tempaddr) {
 			int e;
 			if ((e = in6_tmpifadd(ia, 1, 0)) != 0) {
 				log(LOG_NOTICE, "in6_control: failed "
@@ -1717,9 +1732,21 @@ in6_purgeifaddr_live(struct in6_ifaddr *ia)
 	int error;
 
 	sx_xlock(&in6_control_sx);
-	error = in6_delete_ifa(ia);
+	error = in6_delete_ifa(ia, true);
 	sx_xunlock(&in6_control_sx);
 	if (error == EADDRNOTAVAIL)
+		NET_EPOCH_WAIT();
+}
+
+/*
+ * Flush owns the prefix cleanup.  Wait for a timer that already owns
+ * the address before the caller continues scanning the prefix.
+ */
+void
+in6_purge_prefix_addr(struct in6_ifaddr *ia)
+{
+
+	if (in6_delete_ifa(ia, false) == EADDRNOTAVAIL)
 		NET_EPOCH_WAIT();
 }
 
@@ -1794,6 +1821,7 @@ in6_purgeifaddr(struct in6_ifaddr *ia)
 static void
 in6_unlink_ifa(struct in6_ifaddr *ia, struct ifnet *ifp)
 {
+	struct nd_prefix *pr;
 	char ip6buf[INET6_ADDRSTRLEN];
 	int remove_lle;
 
@@ -1817,14 +1845,15 @@ in6_unlink_ifa(struct in6_ifaddr *ia, struct ifnet *ifp)
 	 * Release the reference to the base prefix.  There should be a
 	 * positive reference.
 	 */
+	ND6_WLOCK();
+	pr = ia->ia6_ndpr;
 	remove_lle = 0;
-	if (ia->ia6_ndpr != NULL) {
-		ia->ia6_ndpr->ndpr_addrcnt--;
-		/* Do not delete lles within prefix if refcont != 0 */
-		if (ia->ia6_ndpr->ndpr_addrcnt == 0)
-			remove_lle = 1;
+	if (pr != NULL) {
+		remove_lle = (--pr->ndpr_addrcnt == 0);
 		ia->ia6_ndpr = NULL;
-	} else if (ia->ia_plen < 128) {
+	}
+	ND6_WUNLOCK();
+	if (pr == NULL && ia->ia_plen < 128) {
 		nd6log((LOG_NOTICE,
 		    "in6_unlink_ifa: autoconf'ed address "
 		    "%s has no prefix\n", ip6_sprintf(ip6buf, IA6_IN6(ia))));

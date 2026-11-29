@@ -1462,7 +1462,6 @@ nd6_prefix_unlink(struct nd_prefix *pr, struct nd_prhead *list)
 void
 nd6_prefix_del(struct nd_prefix *pr)
 {
-	struct nd_pfxrouter *pfr, *next;
 	int e;
 	char ip6buf[INET6_ADDRSTRLEN];
 
@@ -1490,13 +1489,22 @@ nd6_prefix_del(struct nd_prefix *pr)
 
 	/* Release references to routers that have advertised this prefix. */
 	ND6_WLOCK();
-	LIST_FOREACH_SAFE(pfr, &pr->ndpr_advrtrs, pfr_entry, next)
-		pfxrtr_del(pfr);
+	nd6_prefix_clear_routers(pr);
 	ND6_WUNLOCK();
 
 	nd6_prefix_rele(pr);
 
 	pfxlist_onlink_check();
+}
+
+void
+nd6_prefix_clear_routers(struct nd_prefix *pr)
+{
+	struct nd_pfxrouter *pfr, *next;
+
+	ND6_WLOCK_ASSERT();
+	LIST_FOREACH_SAFE(pfr, &pr->ndpr_advrtrs, pfr_entry, next)
+		pfxrtr_del(pfr);
 }
 
 static void
@@ -1646,9 +1654,18 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 		return;
 
 	/* check if prefix already exists on the same interface */
-	if ((pr = nd6_prefix_lookup(new)) != NULL)
+	if ((pr = nd6_prefix_lookup(new)) != NULL) {
+		bool flushing;
+
+		ND6_RLOCK();
+		flushing = pr->ndpr_flushing;
+		ND6_RUNLOCK();
+		if (flushing) {
+			nd6_prefix_rele(pr);
+			return;
+		}
 		nd6_prefix_update(new, pr);
-	else {
+	} else {
 		if (new->ndpr_vltime == 0)
 			return;
 		if (new->ndpr_raf_onlink == 0 && new->ndpr_raf_auto == 0)
@@ -1764,8 +1781,10 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 			/*
 			 * note that we should use pr (not new) for reference.
 			 */
+			ND6_WLOCK();
 			pr->ndpr_addrcnt++;
 			ia6->ia6_ndpr = pr;
+			ND6_WUNLOCK();
 
 			/*
 			 * RFC 3041 3.3 (2).
@@ -2602,8 +2621,11 @@ in6_tmpifadd(const struct in6_ifaddr *ia0, int forcegen, int delay)
 		    __func__));
 		return (EINVAL); /* XXX */
 	}
+	ND6_WLOCK();
 	newia->ia6_ndpr = ia0->ia6_ndpr;
-	newia->ia6_ndpr->ndpr_addrcnt++;
+	if (newia->ia6_ndpr != NULL)
+		newia->ia6_ndpr->ndpr_addrcnt++;
+	ND6_WUNLOCK();
 	ifa_free(&newia->ia_ifa);
 
 	/*

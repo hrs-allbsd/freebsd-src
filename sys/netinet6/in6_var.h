@@ -914,6 +914,7 @@ bool	in6_ifa_removal_claimed(const struct in6_ifaddr *);
 bool	in6_ifa_lifetime_ready(const struct in6_ifaddr *);
 void	in6_purgeifaddr(struct in6_ifaddr *);
 void	in6_purgeifaddr_live(struct in6_ifaddr *);
+void	in6_purge_prefix_addr(struct in6_ifaddr *);
 void	in6_addr_event_destroy(struct ifnet *);
 int	in6if_do_dad(struct ifnet *);
 void	in6_ifa_need_dad(struct in6_ifaddr *);
