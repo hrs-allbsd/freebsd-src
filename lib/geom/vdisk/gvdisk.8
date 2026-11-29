@@ -111,8 +111,9 @@ A dynamically expanding VHD supports writes when its backing provider
 allows writes and supports growth, such as a writable vnode-backed
 .Xr md 4
 device.
-Writes to unallocated blocks grow the backing image without changing
-the capacity of the VDISK provider.
+Writing nonzero data to unallocated blocks grows the backing image
+without changing the capacity of the VDISK provider.
+Writing only zeros to an unallocated block leaves it unallocated.
 Standalone QCOW and QCOW2 images also require a writable backing
 provider that supports growth.
 Writable QCOW2 images use exclusive clusters and 16-bit reference counts

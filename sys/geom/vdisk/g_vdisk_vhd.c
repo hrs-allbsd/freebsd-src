@@ -340,17 +340,28 @@ g_vdisk_write_vhd(struct vdisk_image *image, uint64_t off, void *src,
 	uint8_t bitmap[VDISK_BACKING_SECTOR], mask;
 	uint64_t base, bat_offset, bitmap_offset;
 	uint32_t block, within, sector, bit;
+	size_t i;
 	bool changed;
 	int error;
 
 	cp = image->consumer;
 	block = image->u.vhd.block_size;
 	within = off % block;
+	len = MIN(len, block - within);
 	bat_offset = image->u.vhd.bat + (off / block) * 4;
 	error = vhd_block_offset(image, bat_offset, &base);
 	if (error != 0)
 		return (error);
 	if (base == 0) {
+		/* An unallocated block already reads as zero. */
+		for (i = 0; i < len; i++) {
+			if (((const uint8_t *)src)[i] != 0)
+				break;
+		}
+		if (i == len) {
+			*completed = len;
+			return (0);
+		}
 		error = vhd_alloc_block(image, bat_offset, &base);
 		if (error != 0)
 			return (error);
@@ -359,7 +370,6 @@ g_vdisk_write_vhd(struct vdisk_image *image, uint64_t off, void *src,
 	sector = within / VDISK_BACKING_SECTOR;
 	bitmap_offset = base + rounddown2(sector / 8, sizeof(bitmap));
 	bit = sector % (sizeof(bitmap) * 8);
-	len = MIN(len, block - within);
 	len = MIN(len, (sizeof(bitmap) * 8 - bit) * VDISK_BACKING_SECTOR);
 	len = MIN(len, 65536);
 	error = g_vdisk_pread(image, bitmap_offset, bitmap, sizeof(bitmap));

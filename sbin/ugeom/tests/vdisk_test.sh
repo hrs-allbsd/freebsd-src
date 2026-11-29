@@ -142,6 +142,47 @@ create_vhd_body()
 	    -n 512 disk0 vdisk
 }
 
+atf_test_case vhd_zero_write
+vhd_zero_write_head()
+{
+	atf_set descr "Keep zero writes to unallocated dynamic VHD blocks sparse"
+	atf_set require.user unprivileged
+}
+vhd_zero_write_body()
+{
+	local boundary allocated
+
+	ugeom_setup
+	boundary=$((2 * 1024 * 1024 - 512))
+	atf_check "$ugeom" vdisk disk.vhd create -f vhd -s 8M
+	cp disk.vhd blank
+	atf_check truncate -s 1024 zero
+	atf_check "$ugeom" stream disk.vhd -w -i zero -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check cmp blank disk.vhd
+	atf_check -o file:zero "$ugeom" stream disk.vhd -O "$boundary" \
+	    -n 1024 disk0 vdisk
+
+	# Cross the same boundary with data only in the second block.
+	atf_check truncate -s 512 payload
+	printf X >> payload
+	atf_check truncate -s 1024 payload
+	atf_check "$ugeom" stream disk.vhd -w -i payload -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	allocated=$(stat -f %z disk.vhd)
+	atf_check_equal "$(( $(stat -f %z blank) + 2 * 1024 * 1024 + 512 ))" \
+	    "$allocated"
+	atf_check -o file:payload "$ugeom" stream disk.vhd -O "$boundary" \
+	    -n 1024 disk0 vdisk
+
+	# Zeros must still overwrite the previously allocated data.
+	atf_check "$ugeom" stream disk.vhd -w -i zero -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check_equal "$allocated" "$(stat -f %z disk.vhd)"
+	atf_check -o file:zero "$ugeom" stream disk.vhd -O "$boundary" \
+	    -n 1024 disk0 vdisk
+}
+
 atf_test_case create_vhd_metadata
 create_vhd_metadata_head()
 {
@@ -388,6 +429,7 @@ atf_init_test_cases()
 	atf_add_test_case stream_vmdk
 	atf_add_test_case create_vhdf
 	atf_add_test_case create_vhd
+	atf_add_test_case vhd_zero_write
 	atf_add_test_case create_vhd_metadata
 	atf_add_test_case create_qcow
 	atf_add_test_case qcow_4kn
