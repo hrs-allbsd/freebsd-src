@@ -38,7 +38,7 @@
 extern struct g_command gnop_class_commands[];
 
 static const char child_options[] = "+p:";
-static const char vdisk_options[] = "+p:S:";
+static const char vdisk_options[] = "+p:S:y";
 
 static void
 nop_optstring(char *optstring)
@@ -221,14 +221,14 @@ stack_nop(const char *parent, int argc, char **argv)
 }
 
 static char *
-stack_vdisk(const char *parent, int argc, char **argv)
+stack_vdisk(const char *parent, int argc, char **argv, bool writing)
 {
 	struct gctl_req *req;
 	const char *child, *message;
 	int64_t number;
 	intmax_t sectorsize;
 	uint32_t version = G_VDISK_VERSION;
-	int ch, nargs = 1;
+	int ch, nargs = 1, testmode = 0;
 
 	child = NULL;
 	sectorsize = 0;
@@ -245,8 +245,13 @@ stack_vdisk(const char *parent, int argc, char **argv)
 				errx(1, "specify one VDISK sector size of 512 or 4096");
 			sectorsize = number;
 			break;
+		case 'y':
+			if (!writing)
+				errx(1, "vdisk -y requires stream -w");
+			testmode = 1;
+			break;
 		default:
-			errx(1, "usage: vdisk [-S sectorsize] [-p provider]");
+			errx(1, "usage: vdisk [-S sectorsize] [-p provider] [-y]");
 		}
 	}
 
@@ -258,6 +263,8 @@ stack_vdisk(const char *parent, int argc, char **argv)
 	gctl_ro_param(req, "arg0", -1, parent);
 	if (sectorsize != 0)
 		gctl_ro_param(req, "sectorsize", sizeof(sectorsize), &sectorsize);
+	if (testmode != 0)
+		gctl_ro_param(req, "testmode", sizeof(testmode), &testmode);
 	message = gctl_issue(req);
 	if (message != NULL)
 		errx(1, "attach VDISK on %s: %s", parent, message);
@@ -426,7 +433,7 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		if (strcasecmp(step, "nop") == 0)
 			next = stack_nop(current, argc, argv);
 		else if (strcasecmp(step, "vdisk") == 0)
-			next = stack_vdisk(current, argc, argv);
+			next = stack_vdisk(current, argc, argv, writing);
 		else
 			next = select_child(current, argc, argv);
 		free(current);

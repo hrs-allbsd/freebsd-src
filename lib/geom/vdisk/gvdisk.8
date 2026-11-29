@@ -22,6 +22,7 @@ geom_vdisk_load="YES"
 .Nm
 .Cm attach
 .Op Fl S Ar sectorsize
+.Op Fl y
 .Ar backing-provider
 .Nm
 .Cm create
@@ -85,7 +86,11 @@ A 64 MiB virtual disk needs a 64 KiB backing provider.
 For reproducible tests,
 .Fl y
 sets the initial content ID (CID) to zero.
-The first modification in a subsequent write session generates a new CID.
+The first modification in a subsequent write session generates a random
+CID by default.
+Use
+.Cm attach Fl y
+for reproducible write tests.
 .It Cm vhdf
 For a fixed-size VHD, reserve the virtual disk size plus 512 bytes for
 the footer.
@@ -180,6 +185,12 @@ and does not modify the image.
 VDISK marks a writable VMDK image unclean before its first modification
 and clears the mark after flushing a successful write session at detach.
 VMDK images marked unclean and stream-optimized VMDK images are read-only.
+For a writable monolithic sparse VMDK,
+.Cm attach Fl y
+increments the existing CID on the first modification.
+It skips the value reserved for an absent parent.
+Use this option with identical initial images and write sequences to
+produce reproducible test images.
 To attach an image read-only, use a read-only backing provider.
 .Pp
 VHDX reports the logical sector size recorded in its metadata.

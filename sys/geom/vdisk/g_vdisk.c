@@ -516,7 +516,7 @@ enum g_vdisk_access_mode {
 
 static int
 g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
-    enum g_vdisk_access_mode mode, u_int sectorsize)
+    enum g_vdisk_access_mode mode, u_int sectorsize, bool testmode)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
@@ -560,6 +560,12 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 			error = EINVAL;
 		else
 			sc->image.sectorsize = sectorsize;
+	}
+	if (error == 0 && testmode) {
+		if (sc->image.format != VDISK_VMDK || !sc->image.u.vmdk.writable)
+			error = EOPNOTSUPP;
+		else
+			sc->image.u.vmdk.testmode = true;
 	}
 	if (error == 0 && sc->image.format != VDISK_VHDF)
 		error = g_vdisk_create_worker(sc, backing->name);
@@ -733,11 +739,21 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 			gctl_error(req, "Specify a logical sector size of 512 or 4096.");
 			return;
 		}
+		testmode = gctl_get_param(req, "testmode", &len);
+		if (testmode != NULL && (len != sizeof(*testmode) ||
+		    (*testmode != 0 && (*testmode != 1 ||
+		    *version < G_VDISK_VERSION_VMDK_ATTACH_TESTMODE)))) {
+			gctl_error(req, "Invalid attach test mode.");
+			return;
+		}
+		if (testmode != NULL && *testmode != 0)
+			mode = VDISK_ACCESS_WRITE;
 		pp = gctl_get_provider(req, "arg0");
 		if (pp == NULL)
 			return;
 		error = g_vdisk_attach(mp, pp, mode,
-		    sectorsize != NULL ? *sectorsize : 0);
+		    sectorsize != NULL ? *sectorsize : 0,
+		    testmode != NULL && *testmode != 0);
 		if (error != 0)
 			gctl_error(req, "Cannot attach virtual disk image (error %d).",
 			    error);

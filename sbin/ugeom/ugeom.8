@@ -321,7 +321,7 @@ For example,
 .Cm nop Fl d Ar 50 Fl q Ar 100 Fl x Ar 100
 delays each read and write by 50 milliseconds before forwarding it.
 The layer disappears when the command exits.
-.It Cm vdisk Op Fl S Ar sectorsize Op Fl p Ar provider
+.It Cm vdisk Op Fl S Ar sectorsize Op Fl p Ar provider Op Fl y
 Attach the current provider as a virtual disk and continue from its
 exported provider.
 The backing provider must have 512-byte sectors.
@@ -341,6 +341,12 @@ to a growing format requires a writable backing provider that supports
 growth, such as a regular file exposed directly as
 .Pa disk0 .
 The virtual disk keeps its advertised capacity when the file grows.
+For reproducible writes to a monolithic sparse VMDK, use
+.Cm vdisk Fl y
+with
+.Cm stream Fl w .
+The first modification increments the existing CID instead of generating
+a random CID.
 .It Cm inspect Op Fl -libxo Ar options
 Display the final provider's name, media size, and sector size on
 standard output.

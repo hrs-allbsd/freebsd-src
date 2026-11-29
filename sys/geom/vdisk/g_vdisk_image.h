@@ -58,6 +58,8 @@ struct vdisk_image {
 			uint32_t gt_entries;
 			uint64_t rgd;
 			uint64_t cid_offset;
+			uint32_t cid;
+			bool testmode;
 			bool writable;
 			bool started_write;
 			bool failed;

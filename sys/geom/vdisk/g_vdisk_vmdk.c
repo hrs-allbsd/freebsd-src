@@ -122,9 +122,11 @@ vmdk_descriptor(struct vdisk_image *image, const uint8_t *hdr,
 			independent = true;
 		if (!stream && strncmp(line, "CID=", 4) == 0 &&
 		    strlen(line + 4) == 8 &&
-		    strspn(line + 4, "0123456789abcdefABCDEF") == 8)
+		    strspn(line + 4, "0123456789abcdefABCDEF") == 8) {
 			image->u.vmdk.cid_offset = offset * VMDK_SECTOR +
 			    (line + 4 - buf);
+			image->u.vmdk.cid = strtouq(line + 4, NULL, 16);
+		}
 		if (strncmp(line, "RW ", 3) == 0 ||
 		    strncmp(line, "RDONLY ", 7) == 0 ||
 		    strncmp(line, "NOACCESS ", 9) == 0) {
@@ -456,7 +458,13 @@ g_vdisk_write_vmdk(struct vdisk_image *image, uint64_t off, void *src,
 		error = vmdk_set_unclean(image, 1);
 		if (error != 0)
 			return (error);
-		cid = arc4random();
+		if (image->u.vmdk.testmode) {
+			cid = image->u.vmdk.cid + 1;
+			/* Skip the value reserved for a missing parent. */
+			if (cid == UINT32_MAX)
+				cid = 0;
+		} else
+			cid = arc4random();
 		snprintf(text, sizeof(text), "%08x", cid);
 		error = g_vdisk_update(image, image->u.vmdk.cid_offset, text, 8);
 		if (error == 0)
