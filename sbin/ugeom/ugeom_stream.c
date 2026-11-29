@@ -32,6 +32,7 @@
 #include "ugeom_cli.h"
 
 #define	STREAM_BUFFER_SIZE	(1024 * 1024)
+#define	SPARSE_BLOCK_SIZE	4096
 #define	NOP_OPTSTRING_SIZE	(2 * G_OPT_MAX + 1)
 
 extern struct g_command gnop_class_commands[];
@@ -333,6 +334,45 @@ write_output(int fd, const char *target, const void *buf, size_t count)
 	}
 }
 
+static bool
+sparse_output(int fd)
+{
+	struct stat st;
+	int flags;
+
+	/* Skipped writes must land in empty space. */
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 0)
+		return (false);
+	flags = fcntl(fd, F_GETFL);
+	return (flags >= 0 && (flags & O_APPEND) == 0 &&
+	    lseek(fd, 0, SEEK_CUR) == 0);
+}
+
+static void
+write_sparse_output(int fd, const char *target, const void *buf, size_t count,
+    off_t offset)
+{
+	static const char zeros[SPARSE_BLOCK_SIZE];
+	const char *bytes;
+	size_t pos, size, start;
+
+	bytes = buf;
+	/* Only write runs of blocks containing nonzero bytes. */
+	for (start = pos = 0; ; pos += size) {
+		size = MIN(sizeof(zeros), count - pos);
+		if (size != 0 && memcmp(bytes + pos, zeros, size) != 0)
+			continue;
+		if (start < pos) {
+			if (lseek(fd, offset + (off_t)start, SEEK_SET) < 0)
+				err(1, "seek %s", target);
+			write_output(fd, target, bytes + start, pos - start);
+		}
+		if (size == 0)
+			break;
+		start = pos + size;
+	}
+}
+
 struct vmdk_export {
 	const char	*provider;
 	const char	*target;
@@ -366,9 +406,10 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 	struct ugeom_provider_info info;
 	char *current, *next;
 	const char *step, *target;
-	off_t mediasize, remaining;
+	off_t mediasize, output_size, remaining;
 	unsigned int sectorsize;
 	size_t chunk, count, tail, used;
+	bool sparse;
 	int error;
 	void *buffer;
 
@@ -431,7 +472,7 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		errx(1, "%s: offset and length must be sector-aligned and "
 		    "within the provider", current);
 
-	remaining = length >= 0 ? length : mediasize - offset;
+	output_size = remaining = length >= 0 ? length : mediasize - offset;
 	if (vmdks) {
 		struct vmdk_export export = {
 			.provider = current,
@@ -475,6 +516,7 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		if (path != NULL)
 			fd = open_output(path);
 	}
+	sparse = !writing && sparse_output(fd);
 	while (remaining > 0) {
 		count = MIN((off_t)chunk, remaining);
 		if (writing) {
@@ -494,8 +536,13 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 			count = used;
 		} else {
 			error = ugeom_read(current, offset, buffer, count);
-			if (error == 0)
-				write_output(fd, target, buffer, count);
+			if (error == 0) {
+				if (sparse)
+					write_sparse_output(fd, target, buffer,
+					    count, output_size - remaining);
+				else
+					write_output(fd, target, buffer, count);
+			}
 		}
 		if (error != 0)
 			errc(1, error, "%s at offset %jd", current,
@@ -506,6 +553,13 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 	if (writing && length < 0 && remaining == 0 &&
 	    read_input(fd, target, buffer, 1) != 0)
 		errx(1, "%s exceeds the size of %s", target, current);
+	if (sparse) {
+		if (ftruncate(fd, output_size) < 0)
+			err(1, "resize %s", target);
+		/* A shell may reuse this open file description. */
+		if (lseek(fd, output_size, SEEK_SET) < 0)
+			err(1, "seek %s", target);
+	}
 	if ((!writing || path != NULL) && close(fd) < 0)
 		err(1, "close %s", target);
 	free(buffer);

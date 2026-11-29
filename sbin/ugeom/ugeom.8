@@ -36,7 +36,7 @@
 .Op Fl P Ar physical-sector-size
 .Op Fl S Ar sectorsize
 .Op Fl T Ar tracksize
-.Oo Fl w Oo Fl i Ar input Oc Op Fl z |
+.Oo Fl w Oo Fl i Ar input Oc Oo Fl z Oc |
 .Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
 .Op Fl O Ar offset
 .Op Fl n Ar bytes
@@ -215,6 +215,18 @@ to read from a named file.
 The
 .Fl o
 option applies only to reads.
+.Pp
+Raw output to a regular file specified with
+.Fl o
+or redirected with
+.Ql >
+is sparse by default.
+All-zero blocks are left as holes, and the logical file size is the
+full length of the selected range.
+The space saved depends on the destination file system.
+Output to pipes and devices and output opened for append with
+.Ql >>
+write all bytes.
 .Pp
 With
 .Fl f Cm vmdks ,
@@ -397,6 +409,12 @@ Inspect a VHDX image and write aligned data to the virtual disk.
 .Bd -literal -offset indent
 ugeom stream disk.vhdx disk0 vdisk inspect
 ugeom stream disk.vhdx -w -i payload.bin -O 25165824 disk0 vdisk
+.Ed
+.Pp
+Export a partition to a sparse raw file.
+.Bd -literal -offset indent
+ugeom stream disk.img -o partition.img disk0p1
+ugeom stream disk.img disk0p1 > partition.img
 .Ed
 .Pp
 Export the first partition as a stream-optimized VMDK.

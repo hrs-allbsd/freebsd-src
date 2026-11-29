@@ -109,6 +109,87 @@ pad_final_sector_body()
 	    "$ugeom" stream image -w -z -n 512 disk0 < /dev/null
 }
 
+atf_test_case sparse_output
+sparse_output_head()
+{
+	atf_set descr "Export a raw range as a sparse file of the full length"
+}
+sparse_output_body()
+{
+	local before
+
+	ugeom_setup
+	atf_check truncate -s 8m image
+	printf 'X' | dd of=image bs=1 seek=4096 conv=notrunc status=none
+	printf 'Y' | dd of=image bs=1 seek=4194304 conv=notrunc status=none
+
+	atf_check -o save:expected -e ignore dd if=image bs=512 skip=1 \
+	    count=10240
+	cp expected named
+	atf_check "$ugeom" stream image -O 512 -n 5242880 -o named disk0
+	atf_check sh -c '"$@" > redirected' sh "$ugeom" stream image \
+	    -O 512 -n 5242880 disk0
+	atf_check cmp expected named
+	atf_check cmp expected redirected
+	atf_check truncate -s 5242880 holes
+	if [ "$(stat -f %b holes)" -lt "$(stat -f %b expected)" ]; then
+		atf_check test "$(stat -f %b named)" -lt \
+		    "$(stat -f %b expected)"
+		atf_check test "$(stat -f %b redirected)" -lt \
+		    "$(stat -f %b expected)"
+	fi
+
+	atf_check "$ugeom" stream image -O 5120000 -n 4608 -o named disk0
+	atf_check truncate -s 4608 zero
+	atf_check cmp zero named
+	atf_check sh -c '{ "$@" && printf tail; } > grouped' sh \
+	    "$ugeom" stream image -O 5120000 -n 4608 disk0
+	cat zero > grouped_expected
+	printf tail >> grouped_expected
+	atf_check cmp grouped_expected grouped
+	atf_check sh -c '"$@" > redirected' sh "$ugeom" stream image -n 0 disk0
+	atf_check test ! -s redirected
+
+	before=$(sha256 -q image)
+	atf_check ln image alias
+	atf_check -s not-exit:0 -e ignore "$ugeom" stream image -o alias disk0
+	atf_check_equal "$before" "$(sha256 -q image)"
+}
+
+atf_test_case nonsparse_output
+nonsparse_output_head()
+{
+	atf_set descr "Write every byte to pipes, devices and append streams"
+}
+nonsparse_output_body()
+{
+	ugeom_setup
+	atf_check truncate -s 8k image
+	printf 'X' | dd of=image bs=1 seek=4096 conv=notrunc status=none
+
+	atf_check -o file:image sh -c 'set -o pipefail; "$@" | cat' sh \
+	    "$ugeom" stream image disk0
+	atf_check "$ugeom" stream image -o /dev/null disk0
+	atf_check sh -c '"$@" > /dev/null' sh "$ugeom" stream image disk0
+
+	printf 'prefix' > appended
+	cat appended image > expected
+	atf_check sh -c '"$@" >> appended' sh "$ugeom" stream image disk0
+	atf_check cmp expected appended
+	: > appended
+	atf_check sh -c '"$@" >> appended' sh "$ugeom" stream image disk0
+	atf_check cmp image appended
+
+	# An already-open regular file can contain data beneath its offset.
+	cp image existing
+	printf 'Y' | dd of=existing bs=1 conv=notrunc status=none
+	printf 'Z' | dd of=existing bs=1 seek=4096 conv=notrunc status=none
+	atf_check sh -c '"$@" 1<> existing' sh "$ugeom" stream image -n 4096 disk0
+	cp image expected
+	printf 'Z' | dd of=expected bs=1 seek=4096 conv=notrunc status=none
+	atf_check cmp expected existing
+}
+
 atf_test_case terminal
 terminal_head()
 {
@@ -306,6 +387,8 @@ atf_init_test_cases()
 	atf_add_test_case named_io
 	atf_add_test_case named_input_errors
 	atf_add_test_case pad_final_sector
+	atf_add_test_case sparse_output
+	atf_add_test_case nonsparse_output
 	atf_add_test_case terminal
 	atf_add_test_case inspect_json
 	atf_add_test_case inspect_arguments
