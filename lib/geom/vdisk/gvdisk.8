@@ -23,9 +23,30 @@ geom_vdisk_load="YES"
 .Cm attach
 .Ar backing-provider
 .Nm
+.Cm create
+.Fl f Cm vhdf
+.Fl s Ar size
+.Ar backing-provider
+.Nm
 .Cm detach
 .Ar vdisk-provider
 .Sh DESCRIPTION
+The
+.Cm create
+command initializes an empty fixed-size VHD on a writable vnode-backed
+.Xr md 4
+provider.
+The provider must be zero-filled, have 512-byte sectors, and be exactly
+512 bytes larger than
+.Ar size
+to leave room for the footer.
+The command verifies that every sector of the backing provider is zero.
+The virtual disk size must be a positive multiple of 512 bytes and cannot
+exceed 2040 GiB.
+Use
+.Cm attach
+after creating the image.
+.Pp
 The
 .Cm attach
 command identifies the virtual disk image on a GEOM provider and
@@ -109,8 +130,9 @@ mdconfig -d -u "$md"
 .Pp
 Create a blank fixed-size VHD and write a GPT partition table to it.
 .Bd -literal -offset indent
-mkimg -f vhdf -c 16M -o disk.vhd
+truncate -s $((16 * 1024 * 1024 + 512)) disk.vhd
 md=$(mdconfig -a -t vnode -f disk.vhd)
+gvdisk create -f vhdf -s 16M "$md"
 gvdisk attach "$md"
 gpart create -s GPT "${md}.vhd"
 gpart add -t freebsd-ufs -s 8M "${md}.vhd"

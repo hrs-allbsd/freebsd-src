@@ -36,6 +36,7 @@
 #include "image.h"
 #include "format.h"
 #include "mkimg.h"
+#include "vhd_format.h"
 
 #ifndef __has_extension
 #define	__has_extension(x)	0
@@ -56,66 +57,13 @@
  * PART 1: Common definitions
  */
 
-#define	VHD_SECTOR_SIZE	512
 #define	VHD_BLOCK_SIZE	(4096 * VHD_SECTOR_SIZE)	/* 2MB blocks */
-
-struct vhd_geom {
-	uint16_t	cylinders;
-	uint8_t		heads;
-	uint8_t		sectors;
-};
-
-struct vhd_footer {
-	uint64_t	cookie;
-#define	VHD_FOOTER_COOKIE	0x636f6e6563746978ULL
-	uint32_t	features;
-#define	VHD_FEATURES_TEMPORARY	0x01
-#define	VHD_FEATURES_RESERVED	0x02
-	uint32_t	version;
-#define	VHD_VERSION		0x00010000
-	uint64_t	data_offset;
-	uint32_t	timestamp;
-	uint32_t	creator_tool;
 #define	VHD_CREATOR_TOOL	0x2a696d67	/* FreeBSD mkimg */
-	uint32_t	creator_version;
-#define	VHD_CREATOR_VERSION	0x00020000
-	uint32_t	creator_os;
-#define	VHD_CREATOR_OS		0x5769326b	/* Wi2k */
-	uint64_t	original_size;
-	uint64_t	current_size;
-	struct vhd_geom	geometry;
-	uint32_t	disk_type;
-#define	VHD_DISK_TYPE_FIXED	2
-#define	VHD_DISK_TYPE_DYNAMIC	3
-#define	VHD_DISK_TYPE_DIFF	4
-	uint32_t	checksum;
-	mkimg_uuid_t	id;
-	uint8_t		saved_state;
-	uint8_t		_reserved[427];
-};
-#if __has_extension(c_static_assert)
-_Static_assert(sizeof(struct vhd_footer) == VHD_SECTOR_SIZE,
-    "Wrong size for footer");
-#endif
-
-static uint32_t
-vhd_checksum(void *buf, size_t sz)
-{
-	uint8_t *p = buf;
-	uint32_t sum;
-	size_t ofs;
-
-	sum = 0;
-	for (ofs = 0; ofs < sz; ofs++)
-		sum += p[ofs];
-	return (~sum);
-}
 
 static void
 vhd_geometry(uint64_t image_size, struct vhd_geom *geom)
 {
 	lba_t imgsz;
-	long cth;
 
 	imgsz = image_size / VHD_SECTOR_SIZE;
 
@@ -130,30 +78,7 @@ vhd_geometry(uint64_t image_size, struct vhd_geom *geom)
 		return;
 	}
 
-	if (imgsz > 65536 * 16 * 255)
-		imgsz = 65536 * 16 * 255;
-	if (imgsz >= 65535 * 16 * 63) {
-		geom->cylinders = imgsz / (16 * 255);
-		geom->heads = 16;
-		geom->sectors = 255;
-		return;
-	}
-	geom->sectors = 17;
-	cth = imgsz / 17;
-	geom->heads = (cth + 1023) / 1024;
-	if (geom->heads < 4)
-		geom->heads = 4;
-	if (cth >= (geom->heads * 1024) || geom->heads > 16) {
-		geom->heads = 16;
-		geom->sectors = 31;
-		cth = imgsz / 31;
-	}
-	if (cth >= (geom->heads * 1024)) {
-		geom->heads = 16;
-		geom->sectors = 63;
-		cth = imgsz / 63;
-	}
-	geom->cylinders = cth / geom->heads;
+	vhd_default_geometry(imgsz, geom);
 }
 
 static uint64_t
@@ -191,35 +116,25 @@ vhd_timestamp(void)
 
 	if (!unit_testing) {
 		t = timestamp != (time_t)-1 ? timestamp : time(NULL);
-		return (t - 0x386d4380);
+		return (t - VHD_EPOCH);
 	}
 
 	return (0x01234567);
 }
 
 static void
-vhd_make_footer(struct vhd_footer *footer, uint64_t image_size,
-    uint32_t disk_type, uint64_t data_offset)
+vhd_make_footer(uint8_t *footer, uint64_t image_size, uint32_t disk_type,
+    uint64_t data_offset)
 {
+	struct vhd_geom geom;
 	mkimg_uuid_t id;
+	uint8_t encoded_id[16];
 
-	memset(footer, 0, sizeof(*footer));
-	be64enc(&footer->cookie, VHD_FOOTER_COOKIE);
-	be32enc(&footer->features, VHD_FEATURES_RESERVED);
-	be32enc(&footer->version, VHD_VERSION);
-	be64enc(&footer->data_offset, data_offset);
-	be32enc(&footer->timestamp, vhd_timestamp());
-	be32enc(&footer->creator_tool, VHD_CREATOR_TOOL);
-	be32enc(&footer->creator_version, VHD_CREATOR_VERSION);
-	be32enc(&footer->creator_os, VHD_CREATOR_OS);
-	be64enc(&footer->original_size, image_size);
-	be64enc(&footer->current_size, image_size);
-	vhd_geometry(image_size, &footer->geometry);
-	be16enc(&footer->geometry.cylinders, footer->geometry.cylinders);
-	be32enc(&footer->disk_type, disk_type);
+	vhd_geometry(image_size, &geom);
 	mkimg_uuid(&id);
-	mkimg_uuid_enc(&footer->id, &id);
-	be32enc(&footer->checksum, vhd_checksum(footer, sizeof(*footer)));
+	mkimg_uuid_enc(encoded_id, &id);
+	vhd_encode_footer(footer, image_size, disk_type, data_offset, &geom,
+	    vhd_timestamp(), VHD_CREATOR_TOOL, encoded_id);
 }
 
 /*
@@ -273,7 +188,7 @@ vhd_dyn_resize(lba_t imgsz)
 static int
 vhd_dyn_write(int fd)
 {
-	struct vhd_footer footer;
+	uint8_t footer[VHD_SECTOR_SIZE];
 	struct vhd_dyn_header header;
 	uint64_t imgsz, rawsz;
 	lba_t blk, blkcnt, nblks;
@@ -286,8 +201,8 @@ vhd_dyn_write(int fd)
 	rawsz = image_get_size() * secsz;
 	imgsz = (rawsz + VHD_BLOCK_SIZE - 1) & ~(VHD_BLOCK_SIZE - 1);
 
-	vhd_make_footer(&footer, rawsz, VHD_DISK_TYPE_DYNAMIC, sizeof(footer));
-	if (sparse_write(fd, &footer, sizeof(footer)) < 0)
+	vhd_make_footer(footer, rawsz, VHD_DISK_TYPE_DYNAMIC, sizeof(footer));
+	if (sparse_write(fd, footer, sizeof(footer)) < 0)
 		return (errno);
 
 	bat_entries = imgsz / VHD_BLOCK_SIZE;
@@ -295,7 +210,7 @@ vhd_dyn_write(int fd)
 	be64enc(&header.cookie, VHD_HEADER_COOKIE);
 	be64enc(&header.data_offset, ~0ULL);
 	be64enc(&header.table_offset, sizeof(footer) + sizeof(header));
-	be32enc(&header.version, VHD_VERSION);
+	be32enc(&header.version, VHD_VERSION_1);
 	be32enc(&header.max_entries, bat_entries);
 	be32enc(&header.block_size, VHD_BLOCK_SIZE);
 	be32enc(&header.checksum, vhd_checksum(&header, sizeof(header)));
@@ -355,7 +270,7 @@ vhd_dyn_write(int fd)
 	error = image_copyout_zeroes(fd, imgsz - rawsz);
 	if (error)
 		return (error);
-	if (sparse_write(fd, &footer, sizeof(footer)) < 0)
+	if (sparse_write(fd, footer, sizeof(footer)) < 0)
 		return (errno);
 
 	return (0);
@@ -390,7 +305,7 @@ vhd_fix_resize(lba_t imgsz)
 static int
 vhd_fix_write(int fd)
 {
-	struct vhd_footer footer;
+	uint8_t footer[VHD_SECTOR_SIZE];
 	uint64_t imagesz;
 	int error;
 
@@ -399,8 +314,8 @@ vhd_fix_write(int fd)
 		return (error);
 
 	imagesz = image_get_size() * secsz;
-	vhd_make_footer(&footer, imagesz, VHD_DISK_TYPE_FIXED, ~0ULL);
-	error = (sparse_write(fd, &footer, sizeof(footer)) < 0) ? errno : 0;
+	vhd_make_footer(footer, imagesz, VHD_DISK_TYPE_FIXED, ~0ULL);
+	error = (sparse_write(fd, footer, sizeof(footer)) < 0) ? errno : 0;
 	return (error);
 }
 

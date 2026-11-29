@@ -84,6 +84,7 @@ int	g_vdisk_update(const struct vdisk_image *, uint64_t, const void *,
 	    size_t);
 int	g_vdisk_append(struct vdisk_image *, uint64_t, uint64_t, uint64_t,
 	    uint64_t *);
+int	g_vdisk_create_vhdf(struct g_consumer *, uint64_t);
 int	g_vdisk_open_vhd(struct vdisk_image *);
 int	g_vdisk_write_vhd(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);

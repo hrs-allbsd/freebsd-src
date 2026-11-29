@@ -6,7 +6,9 @@
 #include <sys/endian.h>
 #include <sys/malloc.h>
 #include <sys/systm.h>
+#include <sys/time.h>
 #else
+#include <time.h>
 #include <ugeom_compat.h>
 #endif
 
@@ -14,12 +16,11 @@
 
 #include "g_vdisk_image.h"
 
-#define	VHD_VERSION_1	0x00010000
-#define	VHD_FIXED	2
-#define	VHD_DYNAMIC	3
+#include "g_vdisk.h"
+#include "vhd_format.h"
 
 static bool
-vhd_checksum(const uint8_t *buf, size_t len, size_t field)
+vhd_valid_checksum(const uint8_t *buf, size_t len, size_t field)
 {
 	uint32_t sum;
 
@@ -29,6 +30,53 @@ vhd_checksum(const uint8_t *buf, size_t len, size_t field)
 			sum += buf[i];
 	}
 	return (be32dec(buf + field) == ~sum);
+}
+
+int
+g_vdisk_create_vhdf(struct g_consumer *cp, uint64_t size)
+{
+	struct vhd_geom geom;
+	uint8_t footer[VHD_SECTOR_SIZE], id[16];
+	uint8_t *buf, *zero;
+	uint64_t backing_size, offset;
+	size_t count;
+	time_t now;
+	int error;
+
+	/* Verify the entire backing, including the future footer sector. */
+	backing_size = size + VHD_SECTOR_SIZE;
+	zero = g_malloc(65536, M_WAITOK | M_ZERO);
+	for (offset = 0; offset < backing_size; offset += count) {
+		count = MIN(backing_size - offset, 65536);
+		buf = g_read_data(cp, offset, count, &error);
+		if (buf == NULL)
+			break;
+		if (memcmp(buf, zero, count) != 0)
+			error = EEXIST;
+		g_free(buf);
+		if (error != 0)
+			break;
+	}
+	g_free(zero);
+	if (offset != backing_size)
+		return (error);
+
+	arc4random_buf(id, sizeof(id));
+	id[6] = (id[6] & 0x0f) | 0x40;
+	id[8] = (id[8] & 0x3f) | 0x80;
+#ifdef _KERNEL
+	now = time_second;
+#else
+	now = time(NULL);
+#endif
+	vhd_default_geometry(MIN(size / VHD_SECTOR_SIZE,
+	    UINT64_C(65535) * 16 * 255), &geom);
+	vhd_encode_footer(footer, size, VHD_DISK_TYPE_FIXED, UINT64_MAX,
+	    &geom, now - VHD_EPOCH, 0x76646973, id); /* vdis */
+	error = g_write_data(cp, size, footer, sizeof(footer));
+	if (error == 0)
+		error = g_io_flush(cp);
+	return (error);
 }
 
 static int
@@ -50,7 +98,7 @@ vhd_open_dynamic(struct vdisk_image *image, uint64_t offset)
 	if (memcmp(hdr, "cxsparse", 8) != 0 ||
 	    be64dec(hdr + 8) != UINT64_MAX ||
 	    be32dec(hdr + 24) != VHD_VERSION_1 ||
-	    !vhd_checksum(hdr, sizeof(hdr), 36))
+	    !vhd_valid_checksum(hdr, sizeof(hdr), 36))
 		return (EINVAL);
 
 	bat = be64dec(hdr + 16);
@@ -85,7 +133,7 @@ g_vdisk_open_vhd(struct vdisk_image *image)
 	if (error != 0)
 		return (error);
 	if (memcmp(footer, "conectix", 8) != 0 ||
-	    !vhd_checksum(footer, sizeof(footer), 64)) {
+	    !vhd_valid_checksum(footer, sizeof(footer), 64)) {
 		int tail_error;
 
 		tail_error = memcmp(footer, "conectix", 8) == 0 ? EINVAL : ENOENT;
@@ -94,8 +142,8 @@ g_vdisk_open_vhd(struct vdisk_image *image)
 		if (error != 0)
 			return (error);
 		if (memcmp(footer, "conectix", 8) != 0 ||
-		    be32dec(footer + 60) != VHD_DYNAMIC ||
-		    !vhd_checksum(footer, sizeof(footer), 64))
+		    be32dec(footer + 60) != VHD_DISK_TYPE_DYNAMIC ||
+		    !vhd_valid_checksum(footer, sizeof(footer), 64))
 			return (tail_error);
 	}
 	features = be32dec(footer + 8);
@@ -109,13 +157,13 @@ g_vdisk_open_vhd(struct vdisk_image *image)
 		return (EINVAL);
 	offset = be64dec(footer + 16);
 	switch (be32dec(footer + 60)) {
-	case VHD_FIXED:
+	case VHD_DISK_TYPE_FIXED:
 		if (offset != UINT64_MAX ||
 		    image->size != image->backing_size - sizeof(footer))
 			return (EINVAL);
 		image->format = VDISK_VHDF;
 		return (0);
-	case VHD_DYNAMIC:
+	case VHD_DISK_TYPE_DYNAMIC:
 		memcpy(image->u.vhd.footer, footer, sizeof(footer));
 		return (vhd_open_dynamic(image, offset));
 	default:

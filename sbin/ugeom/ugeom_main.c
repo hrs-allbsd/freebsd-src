@@ -1,11 +1,17 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright 2026 Hiroki Sato <hrs@FreeBSD.org> */
 
+#include <sys/param.h>
+#include <sys/queue.h>
+#include <sys/stat.h>
+
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <libgeom.h>
+#include <libutil.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +20,7 @@
 
 #include <libxo/xo.h>
 
+#include <geom/vdisk/g_vdisk.h>
 #include <lib/libugeom/ugeom.h>
 #include "ugeom_cli.h"
 
@@ -22,6 +29,7 @@ usage(void)
 {
 	fprintf(stderr,
 	    "usage: ugeom class path [-S sectorsize] command [args]\n"
+	    "       ugeom vdisk path create -f vhdf -s size\n"
 	    "       ugeom geom path [-S sectorsize] {-t|-p provider}\n"
 	    "       ugeom stream path [-S sectorsize]\n"
 	    "                    [-w [-i input] | -o output] [-O offset] [-n bytes]\n"
@@ -54,15 +62,22 @@ close_session(void)
 		warnc(error, "close GEOM session");
 }
 
+static const char *
+module_directory(void)
+{
+	const char *directory;
+
+	directory = issetugid() ? NULL : getenv("UGEOM_MODULE_DIR");
+	return (directory == NULL ? UGEOM_MODULE_DIR : directory);
+}
+
 static void
 open_session(const char *path, bool writable, unsigned int size)
 {
 	const char *directory, *detail;
 	int error;
 
-	directory = issetugid() ? NULL : getenv("UGEOM_MODULE_DIR");
-	if (directory == NULL)
-		directory = UGEOM_MODULE_DIR;
+	directory = module_directory();
 	error = ugeom_load_modules(directory);
 	if (error == 0)
 		error = ugeom_open(path, writable, size);
@@ -74,6 +89,122 @@ open_session(const char *path, bool writable, unsigned int size)
 	}
 	if (atexit(close_session) != 0)
 		errx(1, "cannot register GEOM session cleanup");
+}
+
+static int
+create_vdisk_image(const char *path, const char *format, intmax_t size)
+{
+	struct gctl_req *req;
+	struct stat st;
+	const char *message, *slash;
+	char *directory, *temporary;
+	uint32_t version = G_VDISK_VERSION;
+	int close_error, error, fd, nargs = 1;
+
+	if (lstat(path, &st) == 0)
+		return (EEXIST);
+	if (errno != ENOENT)
+		return (errno);
+	slash = strrchr(path, '/');
+	if (asprintf(&directory, "%.*s.ugeom.XXXXXX",
+	    slash == NULL ? 0 : (int)(slash - path + 1), path) < 0)
+		return (ENOMEM);
+	if (mkdtemp(directory) == NULL) {
+		error = errno;
+		free(directory);
+		return (error);
+	}
+	if (asprintf(&temporary, "%s/image", directory) < 0) {
+		error = ENOMEM;
+		goto out;
+	}
+
+	fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		error = errno;
+		goto remove_file;
+	}
+	error = ftruncate(fd, size + G_VDISK_VHDF_SECTOR) == -1 ? errno : 0;
+	if (close(fd) == -1 && error == 0)
+		error = errno;
+	if (error != 0)
+		goto remove_file;
+
+	error = ugeom_load_modules(module_directory());
+	if (error == 0)
+		error = ugeom_open(temporary, true, G_VDISK_VHDF_SECTOR);
+	if (error != 0)
+		goto remove_file;
+
+	req = gctl_get_handle();
+	if (req == NULL) {
+		error = ENOMEM;
+	} else {
+		gctl_ro_param(req, "class", -1, G_VDISK_CLASS_NAME);
+		gctl_ro_param(req, "verb", -1, "create");
+		gctl_ro_param(req, "version", sizeof(version), &version);
+		gctl_ro_param(req, "nargs", sizeof(nargs), &nargs);
+		gctl_ro_param(req, "arg0", -1, "disk0");
+		gctl_ro_param(req, "format", -1, format);
+		gctl_ro_param(req, "size", sizeof(size), &size);
+		message = gctl_issue(req);
+		if (message != NULL) {
+			warnx("%s", message);
+			error = EIO;
+		}
+		gctl_free(req);
+	}
+	close_error = ugeom_close();
+	if (error == 0)
+		error = close_error;
+	if (error == 0 && link(temporary, path) == -1)
+		error = errno;
+remove_file:
+	if (unlink(temporary) == -1 && errno != ENOENT)
+		warn("%s", temporary);
+	free(temporary);
+out:
+	if (rmdir(directory) == -1)
+		warn("%s", directory);
+	free(directory);
+	return (error);
+}
+
+static void
+create_vdisk(const char *path, int argc, char **argv, unsigned long sector)
+{
+	const char *format;
+	int64_t size;
+	int ch, error;
+
+	format = NULL;
+	size = 0;
+	optind = optreset = 1;
+	while ((ch = getopt(argc, argv, "+f:s:")) != -1) {
+		switch (ch) {
+		case 'f':
+			format = optarg;
+			break;
+		case 's':
+			if (expand_number(optarg, &size) == -1)
+				errx(1, "invalid fixed VHD capacity: %s", optarg);
+			break;
+		default:
+			usage();
+		}
+	}
+	if (optind != argc || format == NULL)
+		usage();
+	if (strcmp(format, "vhdf") != 0)
+		errx(1, "unsupported create format: %s", format);
+	if (sector != 0 && sector != G_VDISK_VHDF_SECTOR)
+		errx(1, "fixed VHD requires 512-byte backing sectors");
+	if (size <= 0 || size > (int64_t)G_VDISK_VHDF_MAX_SIZE ||
+	    size % G_VDISK_VHDF_SECTOR != 0)
+		errx(1, "invalid fixed VHD capacity");
+	error = create_vdisk_image(path, format, size);
+	if (error != 0)
+		errc(1, error, "%s", path);
 }
 
 int
@@ -146,6 +277,11 @@ main(int argc, char **argv)
 	argv += argind;
 	if (argc == 0)
 		usage();
+	if (strcasecmp(command, "vdisk") == 0 &&
+	    strcmp(argv[0], "create") == 0) {
+		create_vdisk(path, argc, argv, size);
+		return (EXIT_SUCCESS);
+	}
 	inspect = stream && ugeom_stream_inspect(argc, argv);
 	if (inspect) {
 		if (writable || input_path != NULL || output_path != NULL ||

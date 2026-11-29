@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
-.Dd November 27, 2026
+.Dd November 29, 2026
 .Dt UGEOM 8
 .Os
 .Sh NAME
@@ -11,6 +11,10 @@
 .Ar class Ar path
 .Op Fl S Ar sectorsize
 .Ar command Op Ar arguments
+.Nm
+.Cm vdisk Ar path Cm create
+.Fl f Cm vhdf
+.Fl s Ar size
 .Nm
 .Cm geom Ar path
 .Op Fl S Ar sectorsize
@@ -75,6 +79,19 @@ The
 .Fl S
 option selects a sector size between 512 and 4096 bytes, in powers of two.
 A disk device supplies its sector size.
+.Ss Virtual disk creation
+The
+.Cm vdisk Ar path Cm create
+command creates a blank fixed-size VHD at
+.Ar path .
+The virtual disk size must be a positive multiple of 512 bytes and cannot
+exceed 2040 GiB.
+The image file includes a 512-byte footer in addition to the virtual disk.
+The destination must be a new file on a file system that supports
+hard links.
+Use the
+.Cm vdisk
+stream step to access the virtual disk after creation.
 .Ss Temporary topologies and standard I/O
 By default,
 .Cm stream
@@ -226,6 +243,12 @@ Display the name and sizes of the temporary NOP provider.
 .Bd -literal -offset indent
 ugeom stream disk.img disk0p1 uzip nop inspect
 ugeom stream disk.img disk0p1 uzip nop inspect --libxo json,pretty
+.Ed
+.Pp
+Create a 32 MiB fixed-size VHD and inspect its virtual disk.
+.Bd -literal -offset indent
+ugeom vdisk disk.vhd create -f vhdf -s 32M
+ugeom stream disk.vhd disk0 vdisk inspect
 .Ed
 .Pp
 Inspect a VHDX image and write aligned data to the virtual disk.

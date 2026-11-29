@@ -78,8 +78,40 @@ stream_vmdk_body()
 	atf_check cmp stream.vmdk original
 }
 
+atf_test_case create_vhdf
+create_vhdf_head()
+{
+	atf_set descr "Create a fixed VHD and reopen its GPT as an ordinary user"
+	atf_set require.user unprivileged
+	atf_set require.progs "cmp dd stat truncate"
+}
+create_vhdf_body()
+{
+	ugeom_setup
+	atf_check "$ugeom" vdisk disk.vhd create -f vhdf -s 16M
+	atf_check_equal 16777728 "$(stat -f %z disk.vhd)"
+	atf_check -o match:"Mediasize: 16777216" "$ugeom" stream disk.vhd \
+	    disk0 vdisk inspect
+	atf_check truncate -s 16M raw
+	atf_check -o file:raw "$ugeom" stream disk.vhd disk0 vdisk
+	atf_check dd if=disk.vhd of=footer bs=512 skip=32768 status=none
+	atf_check -e ignore -s not-exit:0 "$ugeom" vdisk disk.vhd create \
+	    -f vhdf -s 16M
+	atf_check -e ignore -s not-exit:0 "$ugeom" vdisk invalid.vhd create \
+	    -f vhdf -s 513
+	atf_check test ! -e invalid.vhd
+	atf_check -o file:raw "$ugeom" stream disk.vhd disk0 vdisk
+	atf_check -o ignore "$ugeom" part raw create -s gpt disk0
+	atf_check -o ignore "$ugeom" part raw add -t freebsd-ufs -s 4M disk0
+	atf_check -e ignore "$ugeom" stream disk.vhd -w -i raw disk0 vdisk
+	atf_check -e ignore -o match:"Name: disk0.vhdp1" "$ugeom" stream disk.vhd \
+	    disk0 vdisk part inspect
+	atf_check -o file:footer dd if=disk.vhd bs=512 skip=32768 status=none
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
 	atf_add_test_case stream_vmdk
+	atf_add_test_case create_vhdf
 }

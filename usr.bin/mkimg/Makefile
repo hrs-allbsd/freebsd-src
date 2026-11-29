@@ -9,7 +9,7 @@ mkimg.o: Makefile
 
 CFLAGS+=-DMKIMG_VERSION=${MKIMG_VERSION}
 CFLAGS+=-DSPARSE_WRITE
-CFLAGS+=-I${SRCTOP}/sys/sys/disk
+CFLAGS+=-I${SRCTOP}/sys/sys/disk -I${SRCTOP}/sys/geom/vdisk
 
 # List of formats to support
 SRCS+= \

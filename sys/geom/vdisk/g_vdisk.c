@@ -603,12 +603,40 @@ fail:
 	return (error);
 }
 
+static int
+g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size)
+{
+	struct g_consumer *cp;
+	struct g_geom *gp;
+	int error;
+
+	g_topology_assert();
+	gp = g_new_geomf(mp, "%s.vdisk-create", backing->name);
+	cp = g_new_consumer(gp);
+	error = g_attach(cp, backing);
+	if (error == 0) {
+		error = g_access(cp, 1, 1, 1);
+		if (error == 0) {
+			g_topology_unlock();
+			error = g_vdisk_create_vhdf(cp, size);
+			g_topology_lock();
+			g_access(cp, -1, -1, -1);
+		}
+		g_detach(cp);
+	}
+	g_destroy_consumer(cp);
+	g_destroy_geom(gp);
+	return (error);
+}
+
 static void
 g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 {
 	struct g_geom *gp;
 	struct g_provider *pp;
 	const int *nargs, *writable;
+	const char *format;
+	const intmax_t *size;
 	const uint32_t *version;
 	enum g_vdisk_access_mode mode;
 	int error;
@@ -645,6 +673,47 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		if (error != 0)
 			gctl_error(req, "Cannot attach virtual disk image (error %d).",
 			    error);
+	} else if (strcmp(verb, "create") == 0) {
+		format = gctl_get_asciiparam(req, "format");
+		size = gctl_get_paraml(req, "size", sizeof(*size));
+		if (format == NULL || size == NULL)
+			return;
+		if (strcmp(format, "vhdf") != 0) {
+			gctl_error(req, "Unsupported create format: %s.", format);
+			return;
+		}
+		if (*size <= 0 || *size > (intmax_t)G_VDISK_VHDF_MAX_SIZE ||
+		    *size % VDISK_BACKING_SECTOR != 0) {
+			gctl_error(req, "Invalid fixed VHD capacity.");
+			return;
+		}
+		pp = gctl_get_provider(req, "arg0");
+		if (pp == NULL)
+			return;
+		/*
+		 * Creation runs on the event thread. Only direct file backings
+		 * can complete these writes without a nested BIO_RESIZE.
+		 */
+		if ((pp->flags & G_PF_CANRESIZE) == 0 ||
+#ifdef _KERNEL
+		    strcmp(pp->geom->class->name, "MD") != 0) {
+#else
+		    strcmp(pp->geom->class->name, "DISK") != 0) {
+#endif
+			gctl_error(req, "Creation requires a direct file backing.");
+			return;
+		}
+		if (pp->sectorsize != VDISK_BACKING_SECTOR ||
+		    pp->mediasize != *size + VDISK_BACKING_SECTOR) {
+			gctl_error(req, "Backing provider needs 512-byte sectors and "
+			    "%jd bytes.", *size + VDISK_BACKING_SECTOR);
+			return;
+		}
+		error = g_vdisk_create(mp, pp, *size);
+		if (error == EEXIST)
+			gctl_error(req, "Backing provider is not zero-filled.");
+		else if (error != 0)
+			gctl_error(req, "Cannot create fixed VHD (error %d).", error);
 	} else if (strcmp(verb, "detach") == 0) {
 		gp = gctl_get_geom(req, mp, "arg0");
 		if (gp == NULL)
