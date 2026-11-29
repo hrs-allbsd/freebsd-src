@@ -218,6 +218,7 @@ enum g_part_ctl {
 #define	G_PART_PARM_FORCE	0x4000
 #define G_PART_PARM_SKIP_DSN	0x8000
 #define	G_PART_PARM_UUID	0x10000
+#define	G_PART_PARM_TESTMODE	0x20000
 
 struct g_part_parms {
 	unsigned int	gpp_parms;
@@ -238,6 +239,7 @@ struct g_part_parms {
 	unsigned int	gpp_force;
 	unsigned int	gpp_skip_dsn;
 	const char	*gpp_uuid;
+	unsigned int	gpp_testmode;
 };
 
 void g_part_geometry_heads(off_t, u_int, off_t *, u_int *);

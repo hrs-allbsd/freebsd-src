@@ -75,6 +75,56 @@ gpt_uuids_body()
 	atf_check_equal "$before" "$(sha256 -q invalid)"
 }
 
+atf_test_case gpt_test_uuids
+gpt_test_uuids_head()
+{
+	atf_set descr "Generate reproducible disk and partition GUIDs for GPT tests"
+}
+gpt_test_uuids_body()
+{
+	local before disk_uuid image override part_uuid
+
+	ugeom_setup
+	disk_uuid=00000000-0000-8000-8000-000000000000
+	part_uuid=00000000-0000-8000-8000-000000000001
+	override=01234567-89ab-4cde-8123-456789abcdef
+	for image in one two; do
+		atf_check truncate -s 8m "$image"
+		atf_check -o ignore "$ugeom" part "$image" create -s GPT -y disk0
+		atf_check -o ignore "$ugeom" part "$image" add -b 64 -s 128 \
+		    -t freebsd-ufs -y disk0
+		atf_check -o ignore "$ugeom" part "$image" add -b 192 -s 128 \
+		    -t freebsd-swap -i 7 -y disk0
+		atf_check -o ignore "$ugeom" part "$image" add -b 320 -s 128 \
+		    -t freebsd-ufs -i 8 -y -U "$override" disk0
+	done
+	atf_check cmp one two
+	atf_check -o save:guids "$ugeom" part one backup -U disk0
+	atf_check -o match:"^# gpart-uuid $disk_uuid$" cat guids
+	atf_check -o match:"^# gpart-uuid $part_uuid$" cat guids
+	atf_check -o match:'^# gpart-uuid 00000000-0000-8000-8000-000000000007$' \
+	    cat guids
+	atf_check -o match:"^# gpart-uuid $override$" cat guids
+
+	atf_check truncate -s 8m mixed
+	atf_check -o ignore "$ugeom" part mixed create -s GPT -y -U "$override" disk0
+	atf_check -o ignore "$ugeom" part mixed add -i 2 -b 64 -s 128 \
+	    -t freebsd-ufs -U "$part_uuid" disk0
+	atf_check -o save:mixed_guids "$ugeom" part mixed backup -U disk0
+	atf_check -o inline:"$override\n" awk 'NR == 1 { print $3 }' mixed_guids
+	before=$(sha256 -q mixed)
+	atf_check -s not-exit:0 -e ignore "$ugeom" part mixed add \
+	    -i 1 -b 192 -s 128 -t freebsd-ufs -y disk0
+	atf_check_equal "$before" "$(sha256 -q mixed)"
+
+	atf_check truncate -s 8m mbr
+	atf_check -s not-exit:0 -e match:'Test mode requires GPT' \
+	    "$ugeom" part mbr create -s MBR -y disk0
+	atf_check -o ignore "$ugeom" part mbr create -s MBR disk0
+	atf_check -s not-exit:0 -e match:'Test mode requires GPT' \
+	    "$ugeom" part mbr add -b 64 -s 128 -t freebsd -y disk0
+}
+
 atf_test_case gpt_backup_restore_uuids
 gpt_backup_restore_uuids_head()
 {
@@ -439,6 +489,7 @@ atf_init_test_cases()
 	atf_add_test_case topology
 	atf_add_test_case gpt_backup_restore
 	atf_add_test_case gpt_uuids
+	atf_add_test_case gpt_test_uuids
 	atf_add_test_case gpt_backup_restore_uuids
 	atf_add_test_case gpt_bootcode
 	atf_add_test_case gpt_physical_sectors

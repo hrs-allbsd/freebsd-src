@@ -100,10 +100,11 @@ struct g_command PUBSYM(class_commands)[] = {
 		{ 'i', GPART_PARAM_INDEX, G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'l', "label", G_VAL_OPTIONAL, G_TYPE_STRING },
 		{ 'U', "uuid", G_VAL_OPTIONAL, G_TYPE_STRING },
+		{ 'y', "testmode", NULL, G_TYPE_BOOL },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
 	    "-t type [-a alignment] [-b start] [-s size] [-i index] "
-		"[-l label] [-U uuid] [-f flags] geom"
+		"[-l label] [-U uuid] [-y] [-f flags] geom"
 	},
 	{ "backup", 0, gpart_backup, {
 		{ 'U', "backup_uuids", NULL, G_TYPE_BOOL },
@@ -126,9 +127,10 @@ struct g_command PUBSYM(class_commands)[] = {
 		{ 's', "scheme", NULL, G_TYPE_STRING },
 		{ 'n', "entries", G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'U', "uuid", G_VAL_OPTIONAL, G_TYPE_STRING },
+		{ 'y', "testmode", NULL, G_TYPE_BOOL },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
-	    "-s scheme [-n entries] [-U uuid] [-f flags] provider"
+	    "-s scheme [-n entries] [-U uuid] [-y] [-f flags] provider"
 	},
 	{ "delete", G_FLAG_WRITE, gpart_issue, {
 		{ 'i', GPART_PARAM_INDEX, NULL, G_TYPE_NUMBER },
@@ -1367,6 +1369,8 @@ gpart_issue(struct gctl_req *req, unsigned int fl __unused)
 	if (gctl_get_int(req, "nargs") != 1)
 		errx(EXIT_FAILURE, "Invalid number of arguments.");
 	(void)gctl_delete_param(req, "nargs");
+	if (gctl_has_param(req, "testmode") && gctl_get_int(req, "testmode") == 0)
+		(void)gctl_delete_param(req, "testmode");
 
 	/* autofill parameters (if applicable). */
 	error = gpart_autofill(req);

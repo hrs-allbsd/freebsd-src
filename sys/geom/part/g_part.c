@@ -1629,7 +1629,7 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 			mparms |= G_PART_PARM_GEOM | G_PART_PARM_SIZE |
 			    G_PART_PARM_START | G_PART_PARM_TYPE;
 			oparms |= G_PART_PARM_INDEX | G_PART_PARM_LABEL |
-			    G_PART_PARM_UUID;
+			    G_PART_PARM_UUID | G_PART_PARM_TESTMODE;
 		}
 		break;
 	case 'b':
@@ -1647,7 +1647,8 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 		} else if (!strcmp(verb, "create")) {
 			ctlreq = G_PART_CTL_CREATE;
 			mparms |= G_PART_PARM_PROVIDER | G_PART_PARM_SCHEME;
-			oparms |= G_PART_PARM_ENTRIES | G_PART_PARM_UUID;
+			oparms |= G_PART_PARM_ENTRIES | G_PART_PARM_UUID |
+			    G_PART_PARM_TESTMODE;
 		}
 		break;
 	case 'd':
@@ -1758,7 +1759,9 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 				parm = G_PART_PARM_SKIP_DSN;
 			break;
 		case 't':
-			if (!strcmp(ap->name, "type"))
+			if (!strcmp(ap->name, "testmode"))
+				parm = G_PART_PARM_TESTMODE;
+			else if (!strcmp(ap->name, "type"))
 				parm = G_PART_PARM_TYPE;
 			break;
 		case 'u':
@@ -1828,6 +1831,13 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 			error = g_part_parm_quad(req, ap->name,
 			    &gpp.gpp_start);
 			break;
+		case G_PART_PARM_TESTMODE:
+			error = g_part_parm_uint32(req, ap->name, &gpp.gpp_testmode);
+			if (error == 0 && gpp.gpp_testmode > 1) {
+				error = EINVAL;
+				gctl_error(req, "%d param '%s'", error, ap->name);
+			}
+			break;
 		case G_PART_PARM_TYPE:
 			error = g_part_parm_str(req, ap->name, &gpp.gpp_type);
 			break;
@@ -1858,14 +1868,19 @@ g_part_ctlreq(struct gctl_req *req, struct g_class *mp, const char *verb)
 		return;
 	}
 
-	if (gpp.gpp_parms & G_PART_PARM_UUID) {
+	if ((gpp.gpp_parms & G_PART_PARM_UUID) || gpp.gpp_testmode != 0) {
 		scheme = gpp.gpp_scheme;
 		if (ctlreq == G_PART_CTL_ADD) {
 			table = gpp.gpp_geom->softc;
 			scheme = (table != NULL) ? table->gpt_scheme : NULL;
 		}
 		if (scheme == NULL || strcmp(scheme->name, "GPT") != 0) {
-			gctl_error(req, "%d UUID requires GPT", EOPNOTSUPP);
+			if (gpp.gpp_testmode != 0)
+				gctl_error(req, "%d Test mode requires GPT",
+				    EOPNOTSUPP);
+			else
+				gctl_error(req, "%d UUID requires GPT",
+				    EOPNOTSUPP);
 			return;
 		}
 	}

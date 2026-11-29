@@ -672,6 +672,19 @@ gpt_parse_uuid(const char *text, struct uuid *uuid)
 	return (error);
 }
 
+static struct uuid
+gpt_test_uuid(unsigned int index)
+{
+	struct uuid uuid = {
+		.time_hi_and_version = 0x8000,
+		.clock_seq_hi_and_reserved = 0x80,
+	};
+
+	/* Index zero is reserved for the disk GUID. */
+	be32enc(uuid.node + 2, index);
+	return (uuid);
+}
+
 static int
 g_part_gpt_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
     struct g_part_parms *gpp)
@@ -679,12 +692,23 @@ g_part_gpt_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
 	struct g_part_entry *iter;
 	struct g_part_gpt_entry *entry, *other;
 	struct uuid uuid;
+	bool explicit_uuid;
 	int error;
 
-	if (gpp->gpp_parms & G_PART_PARM_UUID) {
+	explicit_uuid = (gpp->gpp_parms & G_PART_PARM_UUID) != 0;
+	if (explicit_uuid) {
 		error = gpt_parse_uuid(gpp->gpp_uuid, &uuid);
 		if (error != 0)
 			return (error);
+	} else if (gpp->gpp_testmode != 0) {
+		const struct g_part_gpt_table *table;
+
+		table = (const struct g_part_gpt_table *)basetable;
+		uuid = gpt_test_uuid(baseentry->gpe_index);
+		if (EQUUID(&uuid, &table->hdr->hdr_uuid))
+			return (EEXIST);
+	}
+	if (explicit_uuid || gpp->gpp_testmode != 0) {
 		LIST_FOREACH(iter, &basetable->gpt_entry, gpe_entry) {
 			if (iter->gpe_deleted || iter->gpe_internal)
 				continue;
@@ -698,7 +722,7 @@ g_part_gpt_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
 	error = gpt_parse_type(gpp->gpp_type, &entry->ent.ent_type);
 	if (error)
 		return (error);
-	if (gpp->gpp_parms & G_PART_PARM_UUID)
+	if (explicit_uuid || gpp->gpp_testmode != 0)
 		entry->ent.ent_uuid = uuid;
 	else
 		kern_uuidgen(&entry->ent.ent_uuid, 1);
@@ -768,6 +792,8 @@ g_part_gpt_create(struct g_part_table *basetable, struct g_part_parms *gpp)
 	table->hdr->hdr_size = offsetof(struct gpt_hdr, padding);
 	if (gpp->gpp_parms & G_PART_PARM_UUID)
 		table->hdr->hdr_uuid = uuid;
+	else if (gpp->gpp_testmode != 0)
+		table->hdr->hdr_uuid = gpt_test_uuid(0);
 	else
 		kern_uuidgen(&table->hdr->hdr_uuid, 1);
 	table->hdr->hdr_entries = basetable->gpt_entries;

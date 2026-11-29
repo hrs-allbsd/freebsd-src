@@ -39,6 +39,7 @@
 .Op Fl i Ar index
 .Op Fl l Ar label
 .Op Fl U Ar uuid
+.Op Fl y
 .Op Fl f Ar flags
 .Ar geom
 .\" ==== BACKUP ====
@@ -64,6 +65,7 @@
 .Fl s Ar scheme
 .Op Fl n Ar entries
 .Op Fl U Ar uuid
+.Op Fl y
 .Op Fl f Ar flags
 .Ar provider
 .\" ==== DELETE ====
@@ -207,6 +209,13 @@ Set the new GPT partition's unique GUID.
 The value must be a non-zero UUID and must differ from the GUIDs of
 other partitions in the table.
 If omitted, a UUID is generated.
+.It Fl y
+For reproducible tests, generate a GPT partition GUID from the partition
+index.
+Use this option on each partition to be generated reproducibly.
+An explicit
+.Fl U
+takes precedence.
 .El
 .\" ==== BACKUP ====
 .It Cm backup
@@ -323,6 +332,12 @@ that scheme can be used to partition a disk.
 .It Fl U Ar uuid
 Set the new GPT disk GUID to a non-zero UUID.
 If omitted, a UUID is generated.
+.It Fl y
+For reproducible tests, use a fixed GPT disk GUID.
+An explicit
+.Fl U
+takes precedence.
+Test images may share disk and partition GUIDs.
 .El
 .\" ==== DELETE ====
 .It Cm delete
