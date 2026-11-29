@@ -38,42 +38,10 @@
 #include "image.h"
 #include "format.h"
 #include "mkimg.h"
+#include "vmdk_format.h"
 
 #define	VMDK_IMAGE_ROUND	1048576
 #define	VMDK_MIN_GRAIN_SIZE	8192
-#define	VMDK_SECTOR_SIZE	512
-#define	VMDK_STREAM_GRAIN_SIZE	65536
-
-struct vmdk_header {
-	uint32_t	magic;
-#define	VMDK_MAGIC		0x564d444b
-	uint32_t	version;
-#define	VMDK_VERSION		1
-#define	VMDK_VERSION_STREAM	3
-	uint32_t	flags;
-#define	VMDK_FLAGS_NL_TEST	(1 << 0)
-#define	VMDK_FLAGS_RGT_USED	(1 << 1)
-#define	VMDK_FLAGS_COMPRESSED	(1 << 16)
-#define	VMDK_FLAGS_MARKERS	(1 << 17)
-	uint64_t	capacity;
-	uint64_t	grain_size;
-	uint64_t	desc_offset;
-	uint64_t	desc_size;
-	uint32_t	ngtes;
-#define	VMDK_NGTES		512
-	uint64_t	rgd_offset;
-	uint64_t	gd_offset;
-#define	VMDK_GD_AT_END		0xffffffffffffffffULL
-	uint64_t	overhead;
-	uint8_t		unclean;
-	uint32_t	nl_test;
-#define	VMDK_NL_TEST		0x0a200d0a
-	uint16_t	compress;
-#define	VMDK_COMPRESS_NONE	0
-#define	VMDK_COMPRESS_DEFLATE	1
-	char		padding[433];
-} __attribute__((__packed__));
-
 /*
  * In a stream-optimized VMDK, each grain is preceded by a 12-byte marker
  * giving the grain's LBA and compressed size, and metadata (grain tables,
@@ -103,22 +71,6 @@ struct vmdk_metadata_marker {
 _Static_assert(sizeof(struct vmdk_metadata_marker) == VMDK_SECTOR_SIZE,
     "Wrong size for VMDK marker");
 
-static const char desc_fmt[] =
-    "# Disk DescriptorFile\n"
-    "version=%d\n"
-    "CID=%08x\n"
-    "parentCID=ffffffff\n"
-    "createType=\"%s\"\n"
-    "# Extent description\n"
-    "RW %ju SPARSE \"%s\"\n"
-    "# The Disk Data Base\n"
-    "#DDB\n"
-    "ddb.adapterType = \"ide\"\n"
-    "ddb.geometry.cylinders = \"%u\"\n"
-    "ddb.geometry.heads = \"%u\"\n"
-    "ddb.geometry.sectors = \"%u\"\n"
-    "%s";
-
 static uint64_t grainsz;
 
 static int
@@ -142,6 +94,7 @@ static int
 vmdk_write(int fd)
 {
 	struct vmdk_header hdr;
+	struct vmdk_layout layout;
 	uint32_t *gt, *gd, *rgd;
 	char *buf, *desc;
 	off_t cur, lim;
@@ -153,14 +106,7 @@ vmdk_write(int fd)
 
 	imagesz = (image_get_size() * secsz) / VMDK_SECTOR_SIZE;
 
-	memset(&hdr, 0, sizeof(hdr));
-	le32enc(&hdr.magic, VMDK_MAGIC);
-	le32enc(&hdr.version, VMDK_VERSION);
-	le32enc(&hdr.flags, VMDK_FLAGS_NL_TEST | VMDK_FLAGS_RGT_USED);
-	le64enc(&hdr.capacity, imagesz);
-	le64enc(&hdr.grain_size, grainsz);
-
-	n = asprintf(&desc, desc_fmt, 1 /*version*/, 0 /*CID*/,
+	n = asprintf(&desc, vmdk_desc_fmt, 1 /*version*/, 0 /*CID*/,
 	    "monolithicSparse" /*type*/,
 	    (uintmax_t)imagesz /*size*/, "" /*name*/,
 	    ncyls /*cylinders*/, nheads /*heads*/, nsecs /*sectors*/,
@@ -174,28 +120,21 @@ vmdk_write(int fd)
 		return (ENOMEM);
 	memset(desc + n, 0, desc_len - n);
 
-	le64enc(&hdr.desc_offset, 1);
-	le64enc(&hdr.desc_size, desc_len / VMDK_SECTOR_SIZE);
-	le32enc(&hdr.ngtes, VMDK_NGTES);
-
-	sec = desc_len / VMDK_SECTOR_SIZE + 1;
-
 	ngrains = imagesz / grainsz;
-	ngts = (ngrains + VMDK_NGTES - 1) / VMDK_NGTES;
-	gdsz = (ngts * sizeof(uint32_t) + VMDK_SECTOR_SIZE - 1) &
-	    ~(VMDK_SECTOR_SIZE - 1);
+	layout = vmdk_sparse_layout(ngrains, grainsz,
+	    desc_len / VMDK_SECTOR_SIZE);
+	ngts = layout.tables;
+	gdsz = layout.directory_sectors * VMDK_SECTOR_SIZE;
+	vmdk_encode_sparse_header(&hdr, imagesz, grainsz,
+	    desc_len / VMDK_SECTOR_SIZE, &layout);
 
 	gd = calloc(1, gdsz);
 	if (gd == NULL) {
 		free(desc);
 		return (ENOMEM);
 	}
-	le64enc(&hdr.gd_offset, sec);
-	sec += gdsz / VMDK_SECTOR_SIZE;
-	for (n = 0; n < ngts; n++) {
-		le32enc(gd + n, sec);
-		sec += VMDK_NGTES * sizeof(uint32_t) / VMDK_SECTOR_SIZE;
-	}
+	vmdk_encode_directory((uint8_t *)gd, ngts,
+	    layout.gd + layout.directory_sectors);
 
 	rgd = calloc(1, gdsz);
 	if (rgd == NULL) {
@@ -203,21 +142,13 @@ vmdk_write(int fd)
 		free(desc);
 		return (ENOMEM);
 	}
-	le64enc(&hdr.rgd_offset, sec);
-	sec += gdsz / VMDK_SECTOR_SIZE;
-	for (n = 0; n < ngts; n++) {
-		le32enc(rgd + n, sec);
-		sec += VMDK_NGTES * sizeof(uint32_t) / VMDK_SECTOR_SIZE;
-	}
-
-	sec = (sec + grainsz - 1) & ~(grainsz - 1);
+	vmdk_encode_directory((uint8_t *)rgd, ngts,
+	    layout.rgd + layout.directory_sectors);
+	sec = layout.overhead;
 
 	if (verbose)
 		fprintf(stderr, "VMDK: overhead = %ju\n",
 		    (uintmax_t)(sec * VMDK_SECTOR_SIZE));
-
-	le64enc(&hdr.overhead, sec);
-	be32enc(&hdr.nl_test, VMDK_NL_TEST);
 
 	gt = calloc(ngts, VMDK_NGTES * sizeof(uint32_t));
 	if (gt == NULL) {
@@ -398,7 +329,7 @@ vmdk_stream_write(int fd)
 	    ~(VMDK_SECTOR_SIZE - 1);
 	gtsz = VMDK_NGTES * sizeof(uint32_t);
 
-	n = asprintf(&desc, desc_fmt, 1 /*version*/, 0 /*CID*/,
+	n = asprintf(&desc, vmdk_desc_fmt, 1 /*version*/, 0 /*CID*/,
 	    "streamOptimized" /*type*/, (uintmax_t)imagesz /*size*/,
 	    "" /*name*/, ncyls /*cylinders*/, nheads /*heads*/,
 	    nsecs /*sectors*/, "ddb.virtualHWVersion = \"4\"\n" /*extra*/);

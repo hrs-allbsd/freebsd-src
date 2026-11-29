@@ -208,6 +208,38 @@ create_vhdx_body()
 	atf_check -o file:initial "$ugeom" stream disk.vhdx disk0 vdisk inspect
 }
 
+atf_test_case create_vmdk
+create_vmdk_head()
+{
+	atf_set descr "Create and grow a sparse VMDK as an ordinary user"
+	atf_set require.user unprivileged
+	atf_set require.progs "od stat truncate"
+}
+create_vmdk_body()
+{
+
+	ugeom_setup
+	atf_check "$ugeom" vdisk disk.vmdk create -f vmdk -s 67109376
+	atf_check_equal 65536 "$(stat -f %z disk.vmdk)"
+	atf_check truncate -s 512 zero
+	printf 'VMDK allocation\n' >payload
+	atf_check truncate -s 512 payload
+	atf_check -o save:initial "$ugeom" stream disk.vmdk disk0 vdisk inspect
+	atf_check -o match:"Mediasize: 67109376" cat initial
+	atf_check -o file:zero "$ugeom" stream disk.vmdk -O 67108864 -n 512 \
+	    disk0 vdisk
+	atf_check "$ugeom" stream disk.vmdk -w -i payload -O 67108864 -n 512 \
+	    disk0 vdisk
+	atf_check_equal 131072 "$(stat -f %z disk.vmdk)"
+	atf_check -o file:payload "$ugeom" stream disk.vmdk -O 67108864 -n 512 \
+	    disk0 vdisk
+	atf_check -o file:zero "$ugeom" stream disk.vmdk -O 67108352 -n 512 \
+	    disk0 vdisk
+	atf_check -o file:initial "$ugeom" stream disk.vmdk disk0 vdisk inspect
+	atf_check -o match:'^[[:space:]]*0[[:space:]]*$' \
+	    od -An -tu1 -j 72 -N 1 disk.vmdk
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
@@ -216,4 +248,5 @@ atf_init_test_cases()
 	atf_add_test_case create_vhd
 	atf_add_test_case create_qcow
 	atf_add_test_case create_vhdx
+	atf_add_test_case create_vmdk
 }

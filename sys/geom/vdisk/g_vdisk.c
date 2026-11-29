@@ -652,6 +652,8 @@ g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
 					    format == VDISK_QCOW2);
 				else if (format == VDISK_VHDX)
 					error = g_vdisk_create_vhdx(cp, size);
+				else if (format == VDISK_VMDK)
+					error = g_vdisk_create_vmdk(cp, size);
 				else
 					error = g_vdisk_create_vhd(cp, size,
 					    format == VDISK_VHD);

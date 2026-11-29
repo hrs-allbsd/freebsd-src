@@ -98,6 +98,9 @@ Use
 .Fl f Cm vhdx
 to create a dynamically expanding VHDX with 512-byte logical and physical
 sectors and 16 MiB payload blocks.
+Use
+.Fl f Cm vmdk
+to create a monolithic sparse VMDK with 64 KiB grains.
 The virtual disk size must be a positive multiple of 512 bytes and cannot
 exceed 2040 GiB.
 A dynamic image initially contains just its metadata and grows when

@@ -94,6 +94,7 @@ int	g_vdisk_write_vhdx(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);
 int	g_vdisk_map_vhdx(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
+int	g_vdisk_create_vmdk(struct g_consumer *, uint64_t);
 int	g_vdisk_open_vmdk(struct vdisk_image *, const uint8_t *);
 int	g_vdisk_write_vmdk(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);

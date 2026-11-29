@@ -56,6 +56,9 @@ required capacity.
 Create a dynamically expanding VHDX with 512-byte logical and physical
 sectors and 16 MiB payload blocks.
 A 64 MiB virtual disk needs a 4 MiB backing provider.
+.It Cm vmdk
+Create a monolithic sparse VMDK with 64 KiB grains.
+A 64 MiB virtual disk needs a 64 KiB backing provider.
 .It Cm vhdf
 For a fixed-size VHD, reserve the virtual disk size plus 512 bytes for
 the footer.

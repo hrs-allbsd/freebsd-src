@@ -17,12 +17,73 @@
 #include <geom/geom.h>
 
 #include "g_vdisk_image.h"
+#include "vmdk_format.h"
 
 #define	VMDK_SECTOR	VDISK_BACKING_SECTOR
 #define	VMDK_STREAM_FLAGS	0x30000
 #define	VMDK_STREAM_GRAIN	65536U
 #define	VMDK_GRAIN_MARKER	12
 #define	VMDK_UNCLEAN		72
+
+static int
+vmdk_create_directory(struct g_consumer *cp, uint64_t directory,
+    const struct vmdk_layout *layout)
+{
+	uint8_t buf[VMDK_SECTOR_SIZE];
+	uint64_t first_table;
+	uint32_t count, entry;
+	int error;
+
+	first_table = directory + layout->directory_sectors;
+	for (entry = 0; entry < layout->tables; entry += count) {
+		count = MIN(layout->tables - entry, sizeof(buf) / 4);
+		memset(buf, 0, sizeof(buf));
+		vmdk_encode_directory(buf, count,
+		    first_table + (uint64_t)entry * VMDK_GT_SECTORS);
+		error = g_write_data(cp, directory * VMDK_SECTOR_SIZE,
+		    buf, sizeof(buf));
+		if (error != 0)
+			return (error);
+		directory++;
+	}
+	return (0);
+}
+
+int
+g_vdisk_create_vmdk(struct g_consumer *cp, uint64_t size)
+{
+	struct vmdk_header hdr;
+	struct vmdk_layout layout;
+	char descriptor[VMDK_SECTOR_SIZE] = { 0 };
+	uint64_t sectors;
+	int error, length;
+
+	sectors = size / VMDK_SECTOR_SIZE;
+	layout = vmdk_create_layout(size);
+	length = snprintf(descriptor, sizeof(descriptor), vmdk_desc_fmt,
+	    1, arc4random(), "monolithicSparse", (uintmax_t)sectors, "",
+	    (unsigned)MAX(1, MIN(sectors / (16 * 63), 16383)), 16U, 63U,
+	    "");
+	if (length < 0 || (size_t)length >= sizeof(descriptor))
+		return (EINVAL);
+
+	error = g_write_data(cp, VMDK_SECTOR_SIZE, descriptor,
+	    sizeof(descriptor));
+	if (error == 0)
+		error = vmdk_create_directory(cp, layout.rgd, &layout);
+	if (error == 0)
+		error = vmdk_create_directory(cp, layout.gd, &layout);
+	if (error == 0)
+		error = g_io_flush(cp);
+	if (error == 0) {
+		vmdk_encode_sparse_header(&hdr, sectors, VMDK_CREATE_GRAIN, 1,
+		    &layout);
+		error = g_write_data(cp, 0, &hdr, sizeof(hdr));
+	}
+	if (error == 0)
+		error = g_io_flush(cp);
+	return (error);
+}
 
 static int
 vmdk_descriptor(struct vdisk_image *image, const uint8_t *hdr,
