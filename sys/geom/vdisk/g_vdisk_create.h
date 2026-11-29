@@ -7,6 +7,7 @@
 #include "g_vdisk.h"
 #include "qcow_format.h"
 #include "vhd_format.h"
+#include "vhdx_format.h"
 
 struct qcow_layout {
 	uint64_t	cluster;
@@ -64,6 +65,8 @@ g_vdisk_create_format(const char *name, enum vdisk_format *format)
 		*format = VDISK_QCOW;
 	else if (strcmp(name, "qcow2") == 0)
 		*format = VDISK_QCOW2;
+	else if (strcmp(name, "vhdx") == 0)
+		*format = VDISK_VHDX;
 	else
 		return (false);
 	return (true);
@@ -75,6 +78,8 @@ g_vdisk_create_size(uint64_t size, enum vdisk_format format)
 
 	if (format == VDISK_QCOW || format == VDISK_QCOW2)
 		return (qcow_create_layout(size, format == VDISK_QCOW2).size);
+	if (format == VDISK_VHDX)
+		return (VHDX_BAT_OFFSET + vhdx_bat_size(size, 512));
 	return (vhd_initial_size(size, format == VDISK_VHD));
 }
 

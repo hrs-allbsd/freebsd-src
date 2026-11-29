@@ -15,35 +15,74 @@
 #include <geom/geom.h>
 
 #include "g_vdisk_image.h"
+#include "vhdx_format.h"
 
-#define	VHDX_K64	65536
-#define	VHDX_M1		1048576
-#define	VHDX_META_REQUIRED	4
 #define	VHDX_LOG_SECTOR	4096
 #define	VHDX_LOG_ENTRY	(2 * VHDX_LOG_SECTOR)
 
 static const uint8_t vhdx_zero_guid[16];
 
-/* GUIDs in their on-disk byte order. */
-static const uint8_t vhdx_bat_id[16] =
-    "\x66\x77\xc2\x2d\x23\xf6\x00\x42\x9d\x64\x11\x5e\x9b\xfd\x4a\x08";
-static const uint8_t vhdx_metadata_id[16] =
-    "\x06\xa2\x7c\x8b\x90\x47\x9a\x4b\xb8\xfe\x57\x5f\x05\x0f\x88\x6e";
-static const uint8_t vhdx_parameters_id[16] =
-    "\x37\x67\xa1\xca\x36\xfa\x43\x4d\xb3\xb6\x33\xf0\xaa\x44\xe7\x6b";
-static const uint8_t vhdx_size_id[16] =
-    "\x24\x42\xa5\x2f\x1b\xcd\x76\x48\xb2\x11\x5d\xbe\xd8\x3b\xf4\xb8";
-static const uint8_t vhdx_disk_id[16] =
-    "\xab\x12\xca\xbe\xe6\xb2\x23\x45\x93\xef\xc3\x09\xe0\x00\xc7\x46";
-static const uint8_t vhdx_logical_id[16] =
-    "\x1d\xbf\x41\x81\x6f\xa9\x09\x47\xba\x47\xf2\x33\xa8\xfa\xab\x5f";
-static const uint8_t vhdx_physical_id[16] =
-    "\xc7\x48\xa3\xcd\x5d\x44\x71\x44\x9c\xc9\xe9\x88\x52\x51\xc5\x56";
-
 struct vhdx_region {
 	uint64_t	offset;
 	uint32_t	length;
 };
+
+static void
+vhdx_create_guid(uint8_t *guid)
+{
+
+	arc4random_buf(guid, 16);
+	guid[7] = (guid[7] & 0x0f) | 0x40;
+	guid[8] = (guid[8] & 0x3f) | 0x80;
+}
+
+int
+g_vdisk_create_vhdx(struct g_consumer *cp, uint64_t size)
+{
+	uint8_t *buf;
+	uint8_t data[VDISK_BACKING_SECTOR] = { 0 };
+	uint8_t id[16], file_id[16], data_id[16];
+	int error;
+
+	vhdx_create_guid(id);
+	vhdx_create_guid(file_id);
+	vhdx_create_guid(data_id);
+	buf = g_malloc(VHDX_K64, M_WAITOK);
+	vhdx_encode_metadata(buf, data, size, VDISK_BACKING_SECTOR,
+	    VDISK_BACKING_SECTOR, id);
+	error = g_write_data(cp, VHDX_METADATA_OFFSET, buf, VHDX_K64);
+	if (error == 0)
+		error = g_write_data(cp, VHDX_METADATA_OFFSET + VHDX_K64,
+		    data, sizeof(data));
+	if (error != 0)
+		goto out;
+
+	vhdx_encode_regions(buf, vhdx_bat_size(size, VDISK_BACKING_SECTOR),
+	    true);
+	le32enc(buf + 4, ~calculate_crc32c(~0U, buf, VHDX_K64));
+	for (unsigned i = 3; i <= 4 && error == 0; i++)
+		error = g_write_data(cp, i * VHDX_K64, buf, VHDX_K64);
+
+	for (unsigned i = 1; i <= 2 && error == 0; i++) {
+		vhdx_encode_header(buf, i);
+		memcpy(buf + 16, file_id, sizeof(file_id));
+		memcpy(buf + 32, data_id, sizeof(data_id));
+		le32enc(buf + 4, ~calculate_crc32c(~0U, buf, VHDX_HEADER_SIZE));
+		error = g_write_data(cp, i * VHDX_K64, buf, VHDX_HEADER_SIZE);
+	}
+	if (error == 0)
+		error = g_io_flush(cp);
+	if (error == 0) {
+		memset(buf, 0, VDISK_BACKING_SECTOR);
+		memcpy(buf, "vhdxfile", 8);
+		error = g_write_data(cp, 0, buf, VDISK_BACKING_SECTOR);
+	}
+	if (error == 0)
+		error = g_io_flush(cp);
+out:
+	g_free(buf);
+	return (error);
+}
 
 static bool
 vhdx_checksum(uint8_t *data, size_t length)

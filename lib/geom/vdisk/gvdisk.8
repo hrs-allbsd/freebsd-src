@@ -52,6 +52,10 @@ For a 64 MiB virtual disk, this is 8192 bytes for QCOW or
 262144 bytes for QCOW2.
 If the backing provider has the wrong size, the command reports the
 required capacity.
+.It Cm vhdx
+Create a dynamically expanding VHDX with 512-byte logical and physical
+sectors and 16 MiB payload blocks.
+A 64 MiB virtual disk needs a 4 MiB backing provider.
 .It Cm vhdf
 For a fixed-size VHD, reserve the virtual disk size plus 512 bytes for
 the footer.

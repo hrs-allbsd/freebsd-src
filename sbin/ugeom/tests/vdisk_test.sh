@@ -178,6 +178,36 @@ create_qcow_body()
 	done
 }
 
+atf_test_case create_vhdx
+create_vhdx_head()
+{
+	atf_set descr "Create and grow VHDX as an ordinary user"
+	atf_set require.user unprivileged
+	atf_set require.progs "stat truncate"
+}
+create_vhdx_body()
+{
+
+	ugeom_setup
+	atf_check "$ugeom" vdisk disk.vhdx create -f vhdx -s 64M
+	atf_check_equal 4194304 "$(stat -f %z disk.vhdx)"
+	atf_check truncate -s 512 zero
+	printf 'VHDX allocation\n' >payload
+	atf_check truncate -s 512 payload
+	atf_check -o save:initial "$ugeom" stream disk.vhdx disk0 vdisk inspect
+	atf_check -o match:"Mediasize: 67108864" cat initial
+	atf_check -o file:zero "$ugeom" stream disk.vhdx -O 50331648 -n 512 \
+	    disk0 vdisk
+	atf_check "$ugeom" stream disk.vhdx -w -i payload -O 50331648 -n 512 \
+	    disk0 vdisk
+	atf_check_equal 22020096 "$(stat -f %z disk.vhdx)"
+	atf_check -o file:payload "$ugeom" stream disk.vhdx -O 50331648 -n 512 \
+	    disk0 vdisk
+	atf_check -o file:zero "$ugeom" stream disk.vhdx -O 50332160 -n 512 \
+	    disk0 vdisk
+	atf_check -o file:initial "$ugeom" stream disk.vhdx disk0 vdisk inspect
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case writable_formats
@@ -185,4 +215,5 @@ atf_init_test_cases()
 	atf_add_test_case create_vhdf
 	atf_add_test_case create_vhd
 	atf_add_test_case create_qcow
+	atf_add_test_case create_vhdx
 }

@@ -27,6 +27,7 @@
 
 #include <sys/cdefs.h>
 #include <sys/errno.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -36,94 +37,15 @@
 #include "format.h"
 #include "mkimg.h"
 
-#define	PAYLOAD_BLOCK_SIZE	(16*1024*1024)
-#define	SIZE_64KB		(64*1024)
-#define	SIZE_1MB		(1024*1024)
+#include "vhdx_format.h"
 
-#define	META_IS_REQUIRED	(1 << 2)
-#define	META_IS_VIRTUAL_DISK	(1 << 1)
+#define	PAYLOAD_BLOCK_SIZE	VHDX_BLOCK_SIZE
+#define	SIZE_64KB		VHDX_K64
+#define	SIZE_1MB		VHDX_M1
 
 #define	PAYLOAD_BLOCK_FULLY_PRESENT	6
 #define	SB_BLOCK_NOT_PRESENT		0
 #define	BAT_ENTRY(offset, flags)	(((offset) << 20) | (flags))
-
-/* Regions' UUIDs */
-#define VHDX_REGION_BAT_GUID	\
-        {0x2dc27766,0xf623,0x4200,0x9d,0x64,{0x11,0x5e,0x9b,0xfd,0x4a,0x08}}
-#define VHDX_REGION_METADATA_GUID	\
-        {0x8b7ca206,0x4790,0x4b9a,0xb8,0xfe,{0x57,0x5f,0x05,0x0f,0x88,0x6e}}
-static mkimg_uuid_t vhdx_bat_guid = VHDX_REGION_BAT_GUID;
-static mkimg_uuid_t vhdx_metadata_guid = VHDX_REGION_METADATA_GUID;
-
-/* Metadata UUIDs */
-#define VHDX_META_FILE_PARAMETERS	\
-        {0xcaa16737,0xfa36,0x4d43,0xb3,0xb6,{0x33,0xf0,0xaa,0x44,0xe7,0x6b}}
-#define VHDX_META_VDISK_SIZE	\
-        {0x2fa54224,0xcd1b,0x4876,0xb2,0x11,{0x5d,0xbe,0xd8,0x3b,0xf4,0xb8}}
-#define VHDX_META_VDISK_ID	\
-        {0xbeca12ab,0xb2e6,0x4523,0x93,0xef,{0xc3,0x09,0xe0,0x00,0xc7,0x46}}
-#define VHDX_META_LOGICAL_SSIZE	\
-        {0x8141bf1D,0xa96f,0x4709,0xba,0x47,{0xf2,0x33,0xa8,0xfa,0xab,0x5f}}
-#define VHDX_META_PHYS_SSIZE	\
-        {0xcda348c7,0x445d,0x4471,0x9c,0xc9,{0xe9,0x88,0x52,0x51,0xc5,0x56}}
-
-static mkimg_uuid_t vhdx_meta_file_parameters_guid = VHDX_META_FILE_PARAMETERS;
-static mkimg_uuid_t vhdx_meta_vdisk_size_guid = VHDX_META_VDISK_SIZE;
-static mkimg_uuid_t vhdx_meta_vdisk_id_guid = VHDX_META_VDISK_ID;
-static mkimg_uuid_t vhdx_meta_logical_ssize_guid = VHDX_META_LOGICAL_SSIZE;
-static mkimg_uuid_t vhdx_meta_phys_ssize_guid = VHDX_META_PHYS_SSIZE;
-
-struct vhdx_filetype_identifier {
-	uint64_t	signature;
-#define	VHDX_FILETYPE_ID_SIGNATURE	0x656C696678646876
-	uint8_t		creator[512];
-};
-
-struct vhdx_header {
-	uint32_t	signature;
-#define	VHDX_HEADER_SIGNATURE		0x64616568
-	uint32_t	checksum;
-	uint64_t	sequence_number;
-	mkimg_uuid_t	file_write_guid;
-	mkimg_uuid_t	data_write_guid;
-	mkimg_uuid_t	log_guid;
-	uint16_t	log_version;
-	uint16_t	version;
-	uint32_t	log_length;
-	uint64_t	log_offset;
-	uint8_t		_reserved[4016];
-};
-
-struct vhdx_region_table_header {
-	uint32_t	signature;
-#define	VHDX_REGION_TABLE_HEADER_SIGNATURE	0x69676572
-	uint32_t	checksum;
-	uint32_t	entry_count;
-	uint32_t	_reserved;
-};
-
-struct vhdx_region_table_entry {
-	mkimg_uuid_t	guid;
-	uint64_t	file_offset;
-	uint32_t	length;
-	uint32_t	required;
-};
-
-struct vhdx_metadata_table_header {
-	uint64_t	signature;
-#define	VHDX_METADATA_TABLE_HEADER_SIGNATURE		0x617461646174656D
-	uint16_t	_reserved;
-	uint16_t	entry_count;
-	uint8_t		_reserved2[20];
-};
-
-struct vhdx_metadata_table_entry {
-	mkimg_uuid_t	item_id;
-	uint32_t	offset;
-	uint32_t	length;
-	uint32_t	flags;
-	uint32_t	_reserved;
-};
 
 #define CRC32C(c, d) (c = (c>>8) ^ crc_c[(c^(d))&0xFF])
 
@@ -235,171 +157,58 @@ vhdx_write_and_pad(int fd, const void *data, size_t data_size, size_t align)
 static int
 vhdx_write_headers(int fd)
 {
+	uint8_t header[VHDX_HEADER_SIZE];
 	int error;
-	struct vhdx_header header;
-	uint32_t checksum;
 
-	/* Write header 1 */
-	memset(&header, 0, sizeof(header));
-	le32enc(&header.signature, VHDX_HEADER_SIGNATURE);
-	le32enc(&header.sequence_number, 0);
-	le16enc(&header.log_version, 0);
-	le16enc(&header.version, 1);
-	le32enc(&header.log_length, SIZE_1MB);
-	le64enc(&header.log_offset, SIZE_1MB);
-	checksum = crc32c(&header, sizeof(header));
-	le32enc(&header.checksum, checksum);
-	error = vhdx_write_and_pad(fd, &header, sizeof(header), SIZE_64KB);
-	if (error)
-		return (error);
-
-	/* Write header 2, and make it active */
-	le32enc(&header.sequence_number, 1);
-	header.checksum = 0;
-	checksum = crc32c(&header, sizeof(header));
-	le32enc(&header.checksum, checksum);
-	return vhdx_write_and_pad(fd, &header, sizeof(header), SIZE_64KB);
+	for (unsigned i = 0; i < 2; i++) {
+		vhdx_encode_header(header, i);
+		le32enc(header + 4, crc32c(header, sizeof(header)));
+		error = vhdx_write_and_pad(fd, header, sizeof(header), SIZE_64KB);
+		if (error != 0)
+			return (error);
+	}
+	return (0);
 }
 
 static int
 vhdx_write_region_tables(int fd)
 {
+	uint8_t *table;
 	int error;
-	uint8_t *region_table;
-	struct vhdx_region_table_header header;
-	struct vhdx_region_table_entry entry;
-	uint32_t checksum;
 
-	region_table = malloc(SIZE_64KB);
-	if (region_table == NULL)
-		return errno;
-	memset(region_table, 0, SIZE_64KB);
-
-	memset(&header, 0, sizeof(header));
-	le32enc(&header.signature, VHDX_REGION_TABLE_HEADER_SIGNATURE);
-	le32enc(&header.entry_count, 2);
-	memcpy(region_table, &header, sizeof(header));
-
-	/* Metadata region entry */
-	mkimg_uuid_enc(&entry.guid, &vhdx_metadata_guid);
-	le64enc(&entry.file_offset, 2*SIZE_1MB);
-	le64enc(&entry.length, SIZE_1MB);
-	memcpy(region_table + sizeof(header),
-	    &entry, sizeof(entry));
-
-	/* BAT region entry */
-	mkimg_uuid_enc(&entry.guid, &vhdx_bat_guid);
-	le64enc(&entry.file_offset, 3*SIZE_1MB);
-	le64enc(&entry.length, SIZE_1MB);
-	memcpy(region_table + sizeof(header) + sizeof(entry),
-	    &entry, sizeof(entry));
-
-	checksum = crc32c(region_table, SIZE_64KB);
-	le32enc(region_table + 4, checksum);
-
-	/* Region Table 1 */
-	if (sparse_write(fd, region_table, SIZE_64KB) < 0) {
-		error = errno;
-		free(region_table);
-		return error;
+	table = malloc(SIZE_64KB);
+	if (table == NULL)
+		return (errno);
+	vhdx_encode_regions(table, SIZE_1MB, false);
+	le32enc(table + 4, crc32c(table, SIZE_64KB));
+	error = 0;
+	for (unsigned i = 0; i < 2; i++) {
+		if (sparse_write(fd, table, SIZE_64KB) < 0) {
+			error = errno;
+			break;
+		}
 	}
-
-	/* Region Table 2 */
-	if (sparse_write(fd, region_table, SIZE_64KB) < 0) {
-		error = errno;
-		free(region_table);
-		return error;
-	}
-
-	free(region_table);
-	return (0);
+	free(table);
+	return (error);
 }
 
 static int
 vhdx_write_metadata(int fd, uint64_t image_size)
 {
-	int error;
-	uint8_t *metadata;
-	struct vhdx_metadata_table_header header;
-	struct vhdx_metadata_table_entry entry;
-	int header_ptr, data_ptr;
 	mkimg_uuid_t id;
+	uint8_t encoded[16], *metadata;
+	int error;
 
-	metadata = malloc(SIZE_1MB);
+	metadata = calloc(1, SIZE_1MB);
 	if (metadata == NULL)
-		return errno;
-	memset(metadata, 0, SIZE_1MB);
-
-	memset(&header, 0, sizeof(header));
-	memset(&entry, 0, sizeof(entry));
-
-	le64enc(&header.signature, VHDX_METADATA_TABLE_HEADER_SIGNATURE);
-	le16enc(&header.entry_count, 5);
-	memcpy(metadata, &header, sizeof(header));
-	header_ptr = sizeof(header);
-	data_ptr = SIZE_64KB;
-
-	/* File parameters */
-	mkimg_uuid_enc(&entry.item_id, &vhdx_meta_file_parameters_guid);
-	le32enc(&entry.offset, data_ptr);
-	le32enc(&entry.length, 8);
-	le32enc(&entry.flags, META_IS_REQUIRED);
-	memcpy(metadata + header_ptr, &entry, sizeof(entry));
-	header_ptr += sizeof(entry);
-	le32enc(metadata + data_ptr, PAYLOAD_BLOCK_SIZE);
-	data_ptr += 4;
-	le32enc(metadata + data_ptr, 0);
-	data_ptr += 4;
-
-	/* Virtual Disk Size */
-	mkimg_uuid_enc(&entry.item_id, &vhdx_meta_vdisk_size_guid);
-	le32enc(&entry.offset, data_ptr);
-	le32enc(&entry.length, 8);
-	le32enc(&entry.flags, META_IS_REQUIRED | META_IS_VIRTUAL_DISK);
-	memcpy(metadata + header_ptr, &entry, sizeof(entry));
-	header_ptr += sizeof(entry);
-	le64enc(metadata + data_ptr, image_size);
-	data_ptr += 8;
-
-	/* Virtual Disk ID */
-	mkimg_uuid_enc(&entry.item_id, &vhdx_meta_vdisk_id_guid);
-	le32enc(&entry.offset, data_ptr);
-	le32enc(&entry.length, 16);
-	le32enc(&entry.flags, META_IS_REQUIRED | META_IS_VIRTUAL_DISK);
-	memcpy(metadata + header_ptr, &entry, sizeof(entry));
-	header_ptr += sizeof(entry);
+		return (errno);
 	mkimg_uuid(&id);
-	mkimg_uuid_enc(metadata + data_ptr, &id);
-	data_ptr += 16;
-
-	/* Logical Sector Size*/
-	mkimg_uuid_enc(&entry.item_id, &vhdx_meta_logical_ssize_guid);
-	le32enc(&entry.offset, data_ptr);
-	le32enc(&entry.length, 4);
-	le32enc(&entry.flags, META_IS_REQUIRED | META_IS_VIRTUAL_DISK);
-	memcpy(metadata + header_ptr, &entry, sizeof(entry));
-	header_ptr += sizeof(entry);
-	le32enc(metadata + data_ptr, secsz);
-	data_ptr += 4;
-
-	/* Physical Sector Size*/
-	mkimg_uuid_enc(&entry.item_id, &vhdx_meta_phys_ssize_guid);
-	le32enc(&entry.offset, data_ptr);
-	le32enc(&entry.length, 4);
-	le32enc(&entry.flags, META_IS_REQUIRED | META_IS_VIRTUAL_DISK);
-	memcpy(metadata + header_ptr, &entry, sizeof(entry));
-	header_ptr += sizeof(entry);
-	le32enc(metadata + data_ptr, blksz);
-	data_ptr += 4;
-
-	if (sparse_write(fd, metadata, SIZE_1MB) < 0) {
-		error = errno;
-		free(metadata);
-		return error;
-	}
-
+	mkimg_uuid_enc(encoded, &id);
+	vhdx_encode_metadata(metadata, metadata + SIZE_64KB, image_size,
+	    secsz, blksz, encoded);
+	error = sparse_write(fd, metadata, SIZE_1MB) < 0 ? errno : 0;
 	free(metadata);
-	return (0);
+	return (error);
 }
 
 static int
@@ -408,7 +217,7 @@ vhdx_write_bat(int fd, uint64_t image_size)
 	int error;
 	uint8_t *bat;
 	int chunk_ratio;
-	uint64_t bat_size, data_block_count, total_bat_entries;
+	uint64_t bat_size, data_block_count;
 	uint64_t idx, payload_offset, bat_ptr;
 
 	bat = malloc(SIZE_1MB);
@@ -418,10 +227,7 @@ vhdx_write_bat(int fd, uint64_t image_size)
 
 	chunk_ratio = ((1024*1024*8ULL) * secsz) / PAYLOAD_BLOCK_SIZE;
 	data_block_count = (image_size + PAYLOAD_BLOCK_SIZE - 1) / PAYLOAD_BLOCK_SIZE;
-	total_bat_entries = data_block_count + (data_block_count - 1)/chunk_ratio;
-	bat_size = total_bat_entries * 8;
-	/* round it up to 1Mb */
-	bat_size = (bat_size + SIZE_1MB - 1) & ~(SIZE_1MB - 1);
+	bat_size = vhdx_bat_size(image_size, secsz);
 
 	/*
 	 * Offset to the first payload block
@@ -482,14 +288,13 @@ vhdx_write(int fd)
 {
 	int error;
 	uint64_t imgsz, rawsz;
-	struct vhdx_filetype_identifier identifier;
+	uint8_t identifier[520] = { 0 };
 
 	rawsz = image_get_size() * secsz;
 	imgsz = (rawsz + PAYLOAD_BLOCK_SIZE - 1) & ~(PAYLOAD_BLOCK_SIZE - 1);
 
-	memset(&identifier, 0, sizeof(identifier));
-	le64enc(&identifier.signature, VHDX_FILETYPE_ID_SIGNATURE);
-	error = vhdx_write_and_pad(fd, &identifier, sizeof(identifier), SIZE_64KB);
+	memcpy(identifier, "vhdxfile", 8);
+	error = vhdx_write_and_pad(fd, identifier, sizeof(identifier), SIZE_64KB);
 	if (error)
 		return (error);
 

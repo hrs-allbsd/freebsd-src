@@ -94,6 +94,10 @@ Use
 or
 .Fl f Cm qcow2
 to create a sparse QCOW image of the corresponding version.
+Use
+.Fl f Cm vhdx
+to create a dynamically expanding VHDX with 512-byte logical and physical
+sectors and 16 MiB payload blocks.
 The virtual disk size must be a positive multiple of 512 bytes and cannot
 exceed 2040 GiB.
 A dynamic image initially contains just its metadata and grows when
