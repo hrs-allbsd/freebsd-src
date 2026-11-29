@@ -35,7 +35,7 @@ usage(void)
 	    "                    [-t timestamp] [-U uuid]\n"
 	    "       ugeom geom path [image-options] {-t|-p provider}\n"
 	    "       ugeom stream path [image-options]\n"
-	    "                    [-w [-i input] | [-f vmdks] [-o output]]\n"
+	    "                    [-w [-i input] [-z] | [-f vmdks] [-o output]]\n"
 	    "                    [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
 	    "                    [inspect [--libxo options]]\n"
@@ -256,7 +256,7 @@ main(int argc, char **argv)
 	char *command, *end;
 	off_t length, offset;
 	unsigned long size;
-	bool geom, inspect, stream, vmdks, writable;
+	bool geom, inspect, pad, stream, vmdks, writable;
 	int argind, ch, error, output;
 
 	argc = xo_parse_args(argc, argv);
@@ -266,7 +266,7 @@ main(int argc, char **argv)
 	input_path = output_path = NULL;
 	length = -1;
 	offset = -1;
-	vmdks = writable = false;
+	pad = vmdks = writable = false;
 	if (argc < 3 || argv[1][0] == '-' || argv[2][0] == '-')
 		usage();
 	command = argv[1];
@@ -278,7 +278,7 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+Ef:H:i:n:o:O:P:S:T:w" :
+		    stream ? "+Ef:H:i:n:o:O:P:S:T:wz" :
 		    geom ? "+EH:P:S:T:hp:t" : "+EH:P:S:T:");
 		if (ch == -1) {
 			argind = optind;
@@ -335,6 +335,9 @@ main(int argc, char **argv)
 		case 'w':
 			writable = true;
 			break;
+		case 'z':
+			pad = true;
+			break;
 		default:
 			usage();
 		}
@@ -361,6 +364,8 @@ main(int argc, char **argv)
 			    "-w, -i, -o, -O, or -n");
 		argv[--argc] = NULL;
 	}
+	if (pad && (!writable || length >= 0))
+		errx(1, "-z requires -w and cannot be combined with -n");
 	if (input_path != NULL && !writable)
 		errx(1, "-i requires -w");
 	if (output_path != NULL && writable)
@@ -393,7 +398,8 @@ main(int argc, char **argv)
 	open_session(path, writable, &options);
 	if (stream) {
 		error = ugeom_cli_stream(argc, argv, writable, inspect, offset,
-		    length, output, writable ? input_path : output_path, vmdks);
+		    length, output, writable ? input_path : output_path, vmdks,
+		    pad);
 		if (error == 0) {
 			error = ugeom_close();
 			if (error != 0)

@@ -59,6 +59,56 @@ named_input_errors_body()
 	atf_check_equal "$before" "$(sha256 -q image)"
 }
 
+atf_test_case pad_final_sector
+pad_final_sector_head()
+{
+	atf_set descr "Zero-fill a partial sector when importing a payload"
+}
+pad_final_sector_body()
+{
+	local sectorsize
+
+	ugeom_setup
+	printf 'payload' > short
+	for sectorsize in 512 4096; do
+		make_gpt image "$sectorsize" 64 3
+		atf_check -o save:sector -e ignore dd if=/dev/zero \
+		    bs="$sectorsize" count=1
+		atf_check -o save:sentinel tr '\000' X < sector
+		cat sentinel sentinel > prefill
+		atf_check -e ignore "$ugeom" stream image -S "$sectorsize" \
+		    -w -i prefill -O "$sectorsize" disk0p1
+		cat sentinel short > payload
+		cp payload expected
+		truncate -s "$((2 * sectorsize))" expected
+		cat sentinel >> expected
+
+		atf_check -s not-exit:0 -e match:'short or unaligned' \
+		    "$ugeom" stream image -S "$sectorsize" -w -i short disk0p1
+		atf_check "$ugeom" stream image -S "$sectorsize" -w -z \
+		    -i payload disk0p1
+		atf_check -o file:expected "$ugeom" stream image \
+		    -S "$sectorsize" disk0p1
+		atf_check "$ugeom" stream image -S "$sectorsize" -w -z \
+		    disk0p1 < /dev/null
+		atf_check -o file:expected "$ugeom" stream image \
+		    -S "$sectorsize" disk0p1
+		atf_check "$ugeom" stream image -S "$sectorsize" -w -z \
+		    disk0p1 < payload
+		atf_check -o file:expected "$ugeom" stream image \
+		    -S "$sectorsize" disk0p1
+		rm image
+	done
+	atf_check truncate -s 512 image
+	atf_check truncate -s 513 oversized
+	atf_check -s not-exit:0 -e match:'exceeds the size' \
+	    "$ugeom" stream image -w -z -i oversized disk0
+	atf_check -s not-exit:0 -e match:'-z requires -w' \
+	    "$ugeom" stream image -z disk0
+	atf_check -s not-exit:0 -e match:'cannot be combined with -n' \
+	    "$ugeom" stream image -w -z -n 512 disk0 < /dev/null
+}
+
 atf_test_case terminal
 terminal_head()
 {
@@ -255,6 +305,7 @@ atf_init_test_cases()
 	atf_add_test_case round_trip
 	atf_add_test_case named_io
 	atf_add_test_case named_input_errors
+	atf_add_test_case pad_final_sector
 	atf_add_test_case terminal
 	atf_add_test_case inspect_json
 	atf_add_test_case inspect_arguments

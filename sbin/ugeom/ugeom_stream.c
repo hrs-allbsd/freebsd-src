@@ -360,14 +360,15 @@ write_vmdk_output(void *arg, const void *buf, size_t len)
 
 int
 ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
-    off_t offset, off_t length, int fd, const char *path, bool vmdks)
+    off_t offset, off_t length, int fd, const char *path, bool vmdks,
+    bool pad)
 {
 	struct ugeom_provider_info info;
 	char *current, *next;
 	const char *step, *target;
 	off_t mediasize, remaining;
 	unsigned int sectorsize;
-	size_t chunk, count, used;
+	size_t chunk, count, tail, used;
 	int error;
 	void *buffer;
 
@@ -478,12 +479,17 @@ ugeom_cli_stream(int argc, char **argv, bool writing, bool inspect,
 		count = MIN((off_t)chunk, remaining);
 		if (writing) {
 			used = read_input(fd, target, buffer, count);
+			tail = used % sectorsize;
 			if (used < count && (length >= 0 ||
-			    used % sectorsize != 0))
+			    (tail != 0 && !pad)))
 				errx(1, "short or unaligned %s at provider "
 				    "offset %jd", target, (intmax_t)offset);
 			if (used == 0)
 				break;
+			if (tail != 0) {
+				memset((char *)buffer + used, 0, sectorsize - tail);
+				used += sectorsize - tail;
+			}
 			error = ugeom_write(current, offset, buffer, used);
 			count = used;
 		} else {

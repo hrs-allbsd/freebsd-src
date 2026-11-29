@@ -36,7 +36,8 @@
 .Op Fl P Ar physical-sector-size
 .Op Fl S Ar sectorsize
 .Op Fl T Ar tracksize
-.Oo Fl w Oo Fl i Ar input Oc | Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
+.Oo Fl w Oo Fl i Ar input Oc Op Fl z |
+.Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
 .Op Fl O Ar offset
 .Op Fl n Ar bytes
 .Ar provider
@@ -313,7 +314,16 @@ the selected input to end of file.
 With
 .Fl n ,
 the command transfers exactly the specified number of bytes.
-An incomplete final sector or input beyond the provider returns an error.
+With
+.Fl z ,
+writes zero-fill an incomplete final sector.
+This option requires
+.Fl w
+and cannot be combined with
+.Fl n .
+An incomplete final sector without
+.Fl z ,
+or input beyond the provider, returns an error.
 A write error can occur after preceding sectors were written.
 Diagnostics go to standard error.
 .Sh ENVIRONMENT
@@ -351,6 +361,12 @@ The same transfers can use explicit output and input filenames.
 .Bd -literal -offset indent
 ugeom stream disk.img -o decompressed.img disk0p1 uzip nop
 ugeom stream target.img -w -i sector.bin -n 512 disk0p1
+.Ed
+.Pp
+Copy a payload of arbitrary byte length into a partition and zero-fill
+the last sector if needed.
+.Bd -literal -offset indent
+ugeom stream target.img -w -z -i payload.bin disk0p1
 .Ed
 .Pp
 Read through a temporary NOP provider that delays each read.

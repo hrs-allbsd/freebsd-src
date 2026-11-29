@@ -8,7 +8,7 @@
 #include <stdbool.h>
 
 int	ugeom_cli_stream(int, char **, bool, bool, off_t, off_t, int,
-	    const char *, bool);
+	    const char *, bool, bool);
 bool	ugeom_stream_inspect(int, char **);
 bool	ugeom_class_writable(const char *, const char *);
 int	ugeom_geom_main(int, char **);
