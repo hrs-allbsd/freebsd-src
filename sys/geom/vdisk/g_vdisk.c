@@ -668,7 +668,7 @@ g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
 					    logical, physical, testmode);
 				else if (format == VDISK_VMDK)
 					error = g_vdisk_create_vmdk(cp, size,
-					    heads, track);
+					    heads, track, testmode);
 				else
 					error = g_vdisk_create_vhd(cp, size,
 					    format == VDISK_VHD, heads, track,
@@ -801,9 +801,17 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 				gctl_error(req, "Invalid test mode parameter.");
 				return;
 			}
-			if (*testmode != 0 && (*version < G_VDISK_VERSION ||
-			    create_format != VDISK_VHDX)) {
-				gctl_error(req, "Test mode requires VHDX creation.");
+			if (*testmode != 0 &&
+			    !g_vdisk_create_has_testmode(create_format)) {
+				gctl_error(req, "Test mode requires VHDX or VMDK "
+				    "creation.");
+				return;
+			}
+			if (*testmode != 0 && *version <
+			    (create_format == VDISK_VHDX ?
+			    G_VDISK_VERSION_VHDX_TESTMODE : G_VDISK_VERSION)) {
+				gctl_error(req, "Control version does not support "
+				    "test mode for this format.");
 				return;
 			}
 		}

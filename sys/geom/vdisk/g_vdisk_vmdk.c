@@ -51,7 +51,7 @@ vmdk_create_directory(struct g_consumer *cp, uint64_t directory,
 
 int
 g_vdisk_create_vmdk(struct g_consumer *cp, uint64_t size, unsigned int heads,
-    unsigned int track)
+    unsigned int track, bool testmode)
 {
 	struct vmdk_header hdr;
 	struct vmdk_layout layout;
@@ -68,7 +68,8 @@ g_vdisk_create_vmdk(struct g_consumer *cp, uint64_t size, unsigned int heads,
 		track = VMDK_CHS_TRACK;
 	cylinders = vmdk_chs_cylinders(sectors, heads, track);
 	length = snprintf(descriptor, sizeof(descriptor), vmdk_desc_fmt,
-	    1, arc4random(), "monolithicSparse", (uintmax_t)sectors, "",
+	    1, testmode ? 0 : arc4random(), "monolithicSparse",
+	    (uintmax_t)sectors, "",
 	    cylinders, heads, track, "");
 	if (length < 0 || (size_t)length >= sizeof(descriptor))
 		return (EINVAL);

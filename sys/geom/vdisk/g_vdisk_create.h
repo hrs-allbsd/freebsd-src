@@ -84,6 +84,13 @@ g_vdisk_create_has_chs(enum vdisk_format format)
 }
 
 static inline bool
+g_vdisk_create_has_testmode(enum vdisk_format format)
+{
+
+	return (format == VDISK_VHDX || format == VDISK_VMDK);
+}
+
+static inline bool
 g_vdisk_vhdx_sectors(intmax_t logical, intmax_t physical)
 {
 

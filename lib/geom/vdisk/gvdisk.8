@@ -82,6 +82,10 @@ Subsequent write sessions generate new write GUIDs as usual.
 .It Cm vmdk
 Create a monolithic sparse VMDK with 64 KiB grains.
 A 64 MiB virtual disk needs a 64 KiB backing provider.
+For reproducible tests,
+.Fl y
+sets the initial content ID (CID) to zero.
+The first modification in a subsequent write session generates a new CID.
 .It Cm vhdf
 For a fixed-size VHD, reserve the virtual disk size plus 512 bytes for
 the footer.

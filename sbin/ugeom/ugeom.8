@@ -200,8 +200,11 @@ Use
 .Fl y
 with
 .Cm vhdx
+or
+.Cm vmdk
 to create reproducible empty test images with fixed identifiers.
-Later writes generate new write GUIDs.
+Later write sessions generate new VHDX write GUIDs or a new VMDK
+content ID.
 For
 .Cm vhd
 and

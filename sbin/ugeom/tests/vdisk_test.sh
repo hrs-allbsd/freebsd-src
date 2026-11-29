@@ -447,7 +447,7 @@ create_vhdx_reproducible_body()
 	atf_check "$ugeom" vdisk one.vhdx create -f vhdx -s 8M -y
 	atf_check "$ugeom" vdisk two.vhdx create -f vhdx -s 8M
 	atf_check -s exit:1 -o ignore cmp one.vhdx two.vhdx
-	atf_check -s not-exit:0 -e match:'test mode requires VHDX creation' \
+	atf_check -s not-exit:0 -e match:'test mode requires VHDX or VMDK creation' \
 	    "$ugeom" vdisk invalid create -f vhd -s 8M -y
 	atf_check test ! -e invalid
 }
@@ -562,6 +562,33 @@ create_vmdk_body()
 	atf_check -o file:initial "$ugeom" stream disk.vmdk disk0 vdisk inspect
 	atf_check -o match:'^[[:space:]]*0[[:space:]]*$' \
 	    od -An -tu1 -j 72 -N 1 disk.vmdk
+}
+
+atf_test_case create_vmdk_reproducible
+create_vmdk_reproducible_head()
+{
+	atf_set descr "Create byte-identical empty sparse VMDK images in test mode"
+	atf_set require.user unprivileged
+}
+create_vmdk_reproducible_body()
+{
+	ugeom_setup
+	atf_check "$ugeom" vdisk one.vmdk create -f vmdk -s 8M -H 8 -T 32 -y
+	atf_check "$ugeom" vdisk two.vmdk create -f vmdk -s 8M -H 8 -T 32 -y
+	atf_check cmp one.vmdk two.vmdk
+	atf_check -o save:desc dd if=one.vmdk bs=512 skip=1 count=1 status=none
+	atf_check -o ignore grep -aFx 'CID=00000000' desc
+	atf_check -o ignore grep -aFx 'ddb.geometry.heads = "8"' desc
+	atf_check -o match:'^Mediasize: 8388608$' "$ugeom" stream one.vmdk \
+	    disk0 vdisk inspect
+
+	atf_check truncate -s 512 zero
+	atf_check "$ugeom" stream one.vmdk -w -i zero -n 512 disk0 vdisk
+	atf_check cmp one.vmdk two.vmdk
+	printf X > payload
+	atf_check truncate -s 512 payload
+	atf_check "$ugeom" stream one.vmdk -w -i payload -n 512 disk0 vdisk
+	atf_check -o file:payload "$ugeom" stream one.vmdk -n 512 disk0 vdisk
 }
 
 atf_test_case vmdk_zero_write
@@ -720,6 +747,7 @@ atf_init_test_cases()
 	atf_add_test_case vhdx_zero_write
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
+	atf_add_test_case create_vmdk_reproducible
 	atf_add_test_case vmdk_zero_write
 	atf_add_test_case create_container_chs
 	atf_add_test_case export_vmdks
