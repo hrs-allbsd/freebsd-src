@@ -236,6 +236,8 @@ g_vdisk_image_write(struct vdisk_image *image, uint64_t off, void *src,
 	case VDISK_QCOW:
 	case VDISK_QCOW2:
 		return (g_vdisk_write_qcow(image, off, src, len, completed));
+	case VDISK_VHDX:
+		return (g_vdisk_write_vhdx(image, off, src, len, completed));
 	default:
 		return (EOPNOTSUPP);
 	}
@@ -480,7 +482,8 @@ g_vdisk_attach(struct g_class *mp, struct g_provider *backing,
 	    ((backing->flags & G_PF_CANRESIZE) != 0 &&
 	    (sc->image.format == VDISK_VHD ||
 	    ((sc->image.format == VDISK_QCOW ||
-	    sc->image.format == VDISK_QCOW2) && sc->image.u.qcow.writable)));
+	    sc->image.format == VDISK_QCOW2) && sc->image.u.qcow.writable) ||
+	    (sc->image.format == VDISK_VHDX && sc->image.u.vhdx.writable)));
 	dw = 0;
 	/* Honor the explicit write request from older utilities. */
 	if (error == 0 && mode == VDISK_ACCESS_WRITE && !canwrite)

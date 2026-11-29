@@ -195,14 +195,14 @@ writable_dynamic_vhd_cleanup()
 	vdisk_cleanup
 }
 
-atf_test_case writable_qcow cleanup
-writable_qcow_head()
+atf_test_case writable_formats cleanup
+writable_formats_head()
 {
-	atf_set descr "Write and reopen standalone QCOW and QCOW2"
+	atf_set descr "Write and reopen standalone QCOW, QCOW2 and VHDX"
 	atf_set require.user root
 	atf_set require.progs "mdconfig mkimg diskinfo"
 }
-writable_qcow_body()
+writable_formats_body()
 {
 	local format md out before capacity lba
 
@@ -211,7 +211,7 @@ writable_qcow_body()
 	atf_check truncate -s 4096 payload
 	atf_check dd if=/dev/zero of=zero bs=4096 count=1 status=none
 	lba=6144
-	for format in qcow qcow2; do
+	for format in qcow qcow2 vhdx; do
 		atf_check "$mkimg" -f "$format" -c 32M -o "write.$format"
 		before=$(stat -f %z "write.$format")
 		md=$(vdisk_md "write.$format" "$format") ||
@@ -223,7 +223,9 @@ writable_qcow_body()
 		    count=1 status=none
 		atf_check dd if=payload of="/dev/$out" bs=4096 seek="$lba" \
 		    count=1 status=none
-		atf_check test "$(stat -f %z "write.$format")" -gt "$before"
+		if [ "$format" != vhdx ]; then
+			atf_check test "$(stat -f %z "write.$format")" -gt "$before"
+		fi
 		atf_check_equal "$capacity" \
 		    "$(diskinfo "/dev/$out" | awk '{print $3}')"
 		atf_check "$geom" vdisk detach "$out"
@@ -243,7 +245,7 @@ writable_qcow_body()
 		atf_check rm md.units
 	done
 }
-writable_qcow_cleanup()
+writable_formats_cleanup()
 {
 	vdisk_cleanup
 }
@@ -296,7 +298,7 @@ vdisk_mapped()
 	atf_check test ! -c "/dev/$out"
 	atf_check "$geom" vdisk attach "$md"
 	case "$format" in
-	vhdx|vmdk|vmdks)
+	vmdk|vmdks)
 		atf_check -s not-exit:0 -e match:'Read-only file system' \
 		    dd if=/dev/zero of="/dev/$out" bs="$sectorsize" count=1 \
 		    status=none
@@ -352,7 +354,7 @@ atf_init_test_cases()
 	atf_add_test_case fixed_vhd
 	atf_add_test_case writable_fixed_vhd
 	atf_add_test_case writable_dynamic_vhd
-	atf_add_test_case writable_qcow
+	atf_add_test_case writable_formats
 	atf_add_test_case invalid_vhd
 	atf_add_test_case mapped_formats
 	atf_add_test_case stream_vmdk

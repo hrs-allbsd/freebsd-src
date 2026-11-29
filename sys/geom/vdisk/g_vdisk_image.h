@@ -43,6 +43,17 @@ struct vdisk_image {
 			uint64_t data_start;
 			uint32_t block_size;
 			uint32_t chunk_ratio;
+			uint32_t log_length;
+			uint64_t log_offset;
+			uint64_t scratch_log_offset;
+			uint64_t header_offset;
+			uint64_t bat_length;
+			uint64_t replay_offset;
+			uint8_t log_guid[16];
+			uint8_t replay[4096];
+			bool started_write;
+			bool failed;
+			bool writable;
 		} vhdx;
 		struct {
 			uint64_t gd;
@@ -79,6 +90,8 @@ int	g_vdisk_write_qcow(struct vdisk_image *, uint64_t, void *, size_t,
 int	g_vdisk_map_qcow(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_vhdx(struct vdisk_image *);
+int	g_vdisk_write_vhdx(struct vdisk_image *, uint64_t, void *, size_t,
+	    size_t *);
 int	g_vdisk_map_vhdx(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
 int	g_vdisk_open_vmdk(struct vdisk_image *, const uint8_t *);

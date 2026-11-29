@@ -63,7 +63,15 @@ provider that supports growth.
 Writable QCOW2 images use exclusive clusters and 16-bit reference counts
 with no snapshots or optional feature bits.
 Allocation is limited by the coverage of the existing reference count table.
-VHDX and VMDK images are read-only.
+Standalone VHDX images also require a writable backing provider
+that supports growth and a 1 MiB log.
+The first BAT update in each attachment adds an aligned 1 MiB region
+to stage and journal BAT updates.
+Subsequent updates in the same attachment reuse the region.
+VDISK can recover a journaled BAT sector or discard an incomplete update
+when the initial empty entry is intact.
+Other outstanding log sequences are unsupported.
+VMDK images are read-only.
 To attach an image read-only, use a read-only backing provider.
 .Pp
 VHDX reports the logical sector size recorded in its metadata.
@@ -72,8 +80,7 @@ Unallocated ranges in standalone sparse images read as zeroes.
 Stream-optimized VMDK grains are decompressed on demand.
 .Pp
 Disk images with backing files or parent disks, encrypted or compressed
-QCOW clusters, VHDX images that require log replay, and split VMDK
-extents are unsupported.
+QCOW clusters and split VMDK extents are unsupported.
 .Pp
 The
 .Cm detach
