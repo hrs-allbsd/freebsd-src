@@ -38,7 +38,8 @@ usage(void)
 	    "                    [-O offset] [-n bytes]\n"
 	    "                    provider [class [class-options] ...]\n"
 	    "                    [inspect [--libxo options]]\n"
-	    "image-options: [-E] [-H heads] [-S sectorsize] [-T tracksize]\n");
+	    "image-options: [-E] [-H heads] [-P physical-sector-size]\n"
+	    "               [-S sectorsize] [-T tracksize]\n");
 	exit(1);
 }
 
@@ -259,8 +260,8 @@ main(int argc, char **argv)
 	for (;;) {
 		argind = optind;
 		ch = getopt(argc, argv,
-		    stream ? "+Ef:H:i:n:o:O:S:T:w" :
-		    geom ? "+EH:S:T:hp:t" : "+EH:S:T:");
+		    stream ? "+Ef:H:i:n:o:O:P:S:T:w" :
+		    geom ? "+EH:P:S:T:hp:t" : "+EH:P:S:T:");
 		if (ch == -1) {
 			argind = optind;
 			break;
@@ -291,6 +292,15 @@ main(int argc, char **argv)
 			break;
 		case 'O':
 			offset = parse_bytes(optarg);
+			break;
+		case 'P':
+			options.physical_sectorsize = parse_geometry(optarg,
+			    1U << 31, "physical sector size");
+			if (options.physical_sectorsize < 512 ||
+			    !powerof2(options.physical_sectorsize))
+				errx(1, "physical sector size must be a power of "
+				    "two of at least 512 bytes");
+			options.flags |= UGEOM_OPEN_PHYSECTORSIZE;
 			break;
 		case 'S':
 			errno = 0;

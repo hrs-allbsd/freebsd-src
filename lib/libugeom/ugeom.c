@@ -286,13 +286,20 @@ ugeom_open_with_options(const char *path, bool writable,
     const struct ugeom_open_options *options)
 {
 	struct stat st;
+	unsigned int physical_sectorsize;
 	bool fixed_geometry;
 	int error, fd, flags;
 
 	if (path == NULL || options == NULL ||
-	    (options->flags & ~UGEOM_OPEN_EBR) != 0 ||
+	    (options->flags & ~(UGEOM_OPEN_EBR | UGEOM_OPEN_PHYSECTORSIZE)) != 0 ||
 	    options->fwheads > 255 || options->fwsectors > 63)
 		return (EINVAL);
+	physical_sectorsize = 0;
+	if ((options->flags & UGEOM_OPEN_PHYSECTORSIZE) != 0) {
+		physical_sectorsize = options->physical_sectorsize;
+		if (physical_sectorsize < 512 || !powerof2(physical_sectorsize))
+			return (EINVAL);
+	}
 	fixed_geometry = options->fwheads != 0 || options->fwsectors != 0;
 	if (started)
 		return (EBUSY);
@@ -310,8 +317,11 @@ ugeom_open_with_options(const char *path, bool writable,
 		disk.size = st.st_size;
 		disk.sectorsize = options->sectorsize != 0 ?
 		    options->sectorsize : 512;
+		if (physical_sectorsize != 0 && physical_sectorsize < disk.sectorsize)
+			goto invalid;
+		disk.stripesize = physical_sectorsize;
 	} else if (disk.device) {
-		if (fixed_geometry || (options->flags & UGEOM_OPEN_EBR) != 0)
+		if (fixed_geometry || options->flags != 0)
 			goto invalid;
 		if (ioctl(fd, DIOCGMEDIASIZE, &disk.size) == -1 ||
 		    ioctl(fd, DIOCGSECTORSIZE, &disk.sectorsize) == -1)

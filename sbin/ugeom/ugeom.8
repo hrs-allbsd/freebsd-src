@@ -11,6 +11,7 @@
 .Ar class Ar path
 .Op Fl E
 .Op Fl H Ar heads
+.Op Fl P Ar physical-sector-size
 .Op Fl S Ar sectorsize
 .Op Fl T Ar tracksize
 .Ar command Op Ar arguments
@@ -22,6 +23,7 @@
 .Cm geom Ar path
 .Op Fl E
 .Op Fl H Ar heads
+.Op Fl P Ar physical-sector-size
 .Op Fl S Ar sectorsize
 .Op Fl T Ar tracksize
 .Fl t | p Ar provider
@@ -29,6 +31,7 @@
 .Cm stream Ar path
 .Op Fl E
 .Op Fl H Ar heads
+.Op Fl P Ar physical-sector-size
 .Op Fl S Ar sectorsize
 .Op Fl T Ar tracksize
 .Oo Fl w Oo Fl i Ar input Oc | Oo Fl f Cm vmdks Oc Oo Fl o Ar output Oc Oc
@@ -88,6 +91,17 @@ The
 .Fl S
 option selects a sector size between 512 and 4096 bytes, in powers of two.
 A disk device supplies its sector size.
+For a regular file,
+.Fl P Ar physical-sector-size
+sets the physical sector size advertised as the DISK provider's stripe
+size, with a stripe offset of zero.
+The value, in bytes, must be a power of two from 512 through 2147483648
+and at least as large as the logical sector size.
+For example,
+.Fl S Ar 512 Fl P Ar 4096
+describes a file with 512-byte logical sectors and 4 KiB physical sectors.
+The physical sector size provides alignment information.
+I/O is aligned to the logical sector size.
 .Ss Firmware geometry
 Use
 .Fl H Ar heads

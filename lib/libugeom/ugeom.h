@@ -16,13 +16,16 @@ struct ugeom_provider_info {
 	unsigned int sectorsize;
 };
 
-#define	UGEOM_OPEN_EBR	0x01	/* Interpret the root file as standalone EBR. */
+#define	UGEOM_OPEN_EBR		0x01	/* Interpret the root file as EBR. */
+#define	UGEOM_OPEN_PHYSECTORSIZE	0x02	/* Use physical_sectorsize. */
 
 struct ugeom_open_options {
 	unsigned int sectorsize;
 	unsigned int fwheads;
 	unsigned int fwsectors;
 	unsigned int flags;
+	/* Read only when UGEOM_OPEN_PHYSECTORSIZE is set. */
+	unsigned int physical_sectorsize;
 };
 
 /*

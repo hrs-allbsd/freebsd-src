@@ -51,6 +51,36 @@ gpt_bootcode_body()
 	atf_check -o file:boot head -c "$(wc -c < boot | tr -d ' ')" sector
 }
 
+atf_test_case gpt_physical_sectors
+gpt_physical_sectors_head()
+{
+	atf_set descr "Expose physical sector geometry on DISK and PART providers"
+}
+gpt_physical_sectors_body()
+{
+	ugeom_setup
+	atf_check truncate -s 32m image
+	atf_check -o ignore "$ugeom" part image -P 4096 create -s GPT disk0
+	atf_check -o match:'disk0p1 added$' "$ugeom" part image -P 4096 \
+	    add -b 40 -s 8 -t freebsd-ufs disk0
+	atf_check -o match:'not aligned on 4096 bytes' \
+	    "$ugeom" part image -P 4096 add -b 49 -s 8 -t freebsd-ufs disk0
+	atf_check -o save:disk "$ugeom" stream image -P 4096 disk0 inspect
+	atf_check -o match:'^Sectorsize: 512$' cat disk
+	atf_check -o match:'^Stripesize: 4096$' cat disk
+	atf_check -o match:'^Stripeoffset: 0$' cat disk
+	atf_check -o save:part "$ugeom" stream image -P 4096 disk0p2 inspect
+	atf_check -o match:'^Stripesize: 4096$' cat part
+	atf_check -o match:'^Stripeoffset: 512$' cat part
+	atf_check truncate -s 512 payload
+	atf_check -o file:payload "$ugeom" stream image -P 4096 -n 512 disk0p2
+	atf_check -o not-match:'Stripesize:' "$ugeom" stream image disk0 inspect
+	atf_check -s not-exit:0 -e match:'physical sector size' \
+	    "$ugeom" stream image -P 3072 disk0 inspect
+	atf_check -s not-exit:0 -e match:'Invalid argument' \
+	    "$ugeom" stream image -S 4096 -P 512 disk0 inspect
+}
+
 atf_test_case gpt_write_policy
 gpt_write_policy_head()
 {
@@ -327,6 +357,7 @@ atf_init_test_cases()
 	atf_add_test_case topology
 	atf_add_test_case gpt_backup_restore
 	atf_add_test_case gpt_bootcode
+	atf_add_test_case gpt_physical_sectors
 	atf_add_test_case gpt_write_policy
 	atf_add_test_case gpt_read_only_image
 	atf_add_test_case bsd64_round_trip
