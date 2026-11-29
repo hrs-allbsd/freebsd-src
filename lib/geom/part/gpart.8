@@ -44,6 +44,7 @@
 .\" ==== BACKUP ====
 .Nm
 .Cm backup
+.Op Fl U
 .Ar geom
 .\" ==== BOOTCODE ====
 .Nm
@@ -101,7 +102,7 @@
 .\" ==== RESTORE ====
 .Nm
 .Cm restore
-.Op Fl lF
+.Op Fl lFU
 .Op Fl f Ar flags
 .Ar provider
 .Op Ar ...
@@ -212,6 +213,12 @@ If omitted, a UUID is generated.
 Dump a partition table to standard output in a special format used by the
 .Cm restore
 action.
+For GPT,
+.Fl U
+includes the disk GUID and partition GUIDs in comment lines.
+A regular
+.Cm restore
+ignores these comments.
 .\" ==== BOOTCODE ====
 .It Cm bootcode
 Embed bootstrap code into the partitioning scheme's metadata on the
@@ -469,6 +476,14 @@ below for a discussion
 about its use.
 .It Fl l
 Restore partition labels for partitioning schemes that support them.
+.It Fl U
+Restore the disk GUID and each partition GUID from a GPT backup made
+with
+.Cm backup Fl U .
+This option requires one target provider.
+Use it when restoring the identity of the original disk.
+Omit it when copying a partition layout to another disk that needs its
+own GUIDs.
 .El
 .\" ==== SET ====
 .It Cm set

@@ -38,6 +38,7 @@
 #include <libutil.h>
 #include <paths.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +62,7 @@ uint32_t PUBSYM(version) = 0;
 static char sstart[32];
 static char ssize[32];
 volatile sig_atomic_t undo_restore;
+static const char gpart_uuid_comment[] = "# gpart-uuid ";
 
 #define	GPART_AUTOFILL	"*"
 #define	GPART_FLAGS	"C"
@@ -103,8 +105,10 @@ struct g_command PUBSYM(class_commands)[] = {
 	    "-t type [-a alignment] [-b start] [-s size] [-i index] "
 		"[-l label] [-U uuid] [-f flags] geom"
 	},
-	{ "backup", 0, gpart_backup, G_NULL_OPTS,
-	    "geom"
+	{ "backup", 0, gpart_backup, {
+		{ 'U', "backup_uuids", NULL, G_TYPE_BOOL },
+		G_OPT_SENTINEL },
+	    "[-U] geom"
 	},
 	{ "bootcode", G_FLAG_WRITE, gpart_bootcode, {
 		{ 'b', GPART_PARAM_BOOTCODE, G_VAL_OPTIONAL, G_TYPE_STRING },
@@ -181,9 +185,10 @@ struct g_command PUBSYM(class_commands)[] = {
 	{ "restore", G_FLAG_WRITE, gpart_restore, {
 		{ 'F', "force", NULL, G_TYPE_BOOL },
 		{ 'l', "restore_labels", NULL, G_TYPE_BOOL },
+		{ 'U', "restore_uuids", NULL, G_TYPE_BOOL },
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
 		G_OPT_SENTINEL },
-	    "[-lF] [-f flags] provider [...]"
+	    "[-lFU] [-f flags] provider [...]"
 	},
 	{ "recover", G_FLAG_WRITE, gpart_issue, {
 		{ 'f', "flags", GPART_FLAGS, G_TYPE_STRING },
@@ -814,13 +819,15 @@ gpart_backup(struct gctl_req *req, unsigned int fl __unused)
 	struct gclass *classp;
 	struct gprovider *pp;
 	struct ggeom *gp;
-	const char *g, *s, *scheme;
+	const char *diskuuid, *g, *s, *scheme;
 	off_t sector, end;
 	off_t length;
 	int error, i, windex, wblocks, wtype;
+	bool backup_uuids;
 
 	if (gctl_get_int(req, "nargs") != 1)
 		errx(EXIT_FAILURE, "Invalid number of arguments.");
+	backup_uuids = gctl_get_int(req, "backup_uuids") != 0;
 	s = gctl_get_ascii(req, "class");
 	if (s == NULL)
 		abort();
@@ -841,12 +848,23 @@ gpart_backup(struct gctl_req *req, unsigned int fl __unused)
 	scheme = find_geomcfg(gp, "scheme");
 	if (scheme == NULL)
 		abort();
+	diskuuid = NULL;
+	if (backup_uuids) {
+		if (strcmp(scheme, "GPT") != 0)
+			errx(EXIT_FAILURE, "UUID backup requires GPT.");
+		diskuuid = find_geomcfg(gp, "diskuuid");
+		if (diskuuid == NULL)
+			errx(EXIT_FAILURE, "Disk UUID unavailable for %s.", g);
+	}
 	s = find_geomcfg(gp, "last");
 	if (s == NULL)
 		abort();
 	wblocks = strlen(s);
 	wtype = 0;
 	LIST_FOREACH(pp, &gp->lg_provider, lg_provider) {
+		if (backup_uuids && find_provcfg(pp, "rawuuid") == NULL)
+			errx(EXIT_FAILURE, "Partition UUID unavailable for %s.",
+			    pp->lg_name);
 		s = find_provcfg(pp, "type");
 		i = strlen(s);
 		if (i > wtype)
@@ -856,8 +874,13 @@ gpart_backup(struct gctl_req *req, unsigned int fl __unused)
 	if (s == NULL)
 		abort();
 	windex = strlen(s);
+	if (backup_uuids)
+		printf("%s%s\n", gpart_uuid_comment, diskuuid);
 	printf("%s %s\n", scheme, s);
 	LIST_FOREACH(pp, &gp->lg_provider, lg_provider) {
+		if (backup_uuids)
+			printf("%s%s\n", gpart_uuid_comment,
+			    find_provcfg(pp, "rawuuid"));
 		s = find_provcfg(pp, "start");
 		sector = (off_t)strtoimax(s, NULL, 0);
 
@@ -907,12 +930,18 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 	const char *s, *flags, *errstr, *label;
 	char **ap, *argv[6], line[BUFSIZ], *pline;
 	int error, forced, i, l, nargs, created, rl;
+	char uuid[37] = "";
 	intmax_t n;
+	bool changed, restore_uuids;
 
 	nargs = gctl_get_int(req, "nargs");
 	if (nargs < 1)
 		errx(EXIT_FAILURE, "Invalid number of arguments.");
 
+	restore_uuids = gctl_get_int(req, "restore_uuids") != 0;
+	if (restore_uuids && nargs != 1)
+		errx(EXIT_FAILURE, "UUID restore requires one target provider.");
+	changed = false;
 	forced = gctl_get_int(req, "force");
 	flags = gctl_get_ascii(req, "flags");
 	rl = gctl_get_int(req, "restore_labels");
@@ -955,6 +984,7 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 					goto backout;
 				}
 				gctl_free(r);
+				changed = true;
 			}
 		}
 	}
@@ -965,8 +995,20 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 		 * <scheme name> <number of entries>
 		 * <index> <type> <start> <size> [label] ['['attrib[,attrib]']']
 		 */
-		pline = (char *)line;
-		pline[strlen(line) - 1] = 0;
+		pline = strchr(line, '\n');
+		if (pline != NULL)
+			*pline = '\0';
+		else if (!feof(stdin))
+			goto invalid;
+		pline = line + strspn(line, " \t");
+		if (restore_uuids && strncmp(pline, gpart_uuid_comment,
+		    sizeof(gpart_uuid_comment) - 1) == 0) {
+			if (uuid[0] != '\0' || strlcpy(uuid,
+			    pline + sizeof(gpart_uuid_comment) - 1,
+			    sizeof(uuid)) != sizeof(uuid) - 1)
+				goto invalid;
+			continue;
+		}
 		if (skip_line(pline))
 			continue;
 		for (ap = argv;
@@ -975,9 +1017,12 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 				break;
 		l = ap - &argv[0];
 		label = pline = NULL;
+		if (restore_uuids && uuid[0] == '\0')
+			goto invalid;
 		if (l == 1 || l == 2) { /* create table */
-			if (created)
-				errx(EXIT_FAILURE, "Incorrect backup format.");
+			if (created || (restore_uuids &&
+			    strcmp(argv[0], "GPT") != 0))
+				goto invalid;
 			if (l == 2)
 				n = strtoimax(argv[1], NULL, 0);
 			for (i = 0; i < nargs; i++) {
@@ -987,6 +1032,8 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 				    classp->lg_name);
 				gctl_ro_param(r, "verb", -1, "create");
 				gctl_ro_param(r, "scheme", -1, argv[0]);
+				if (restore_uuids)
+					gctl_ro_param(r, "uuid", -1, uuid);
 				if (l == 2)
 					gctl_ro_param(r, "entries",
 					    sizeof(n), &n);
@@ -999,11 +1046,13 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 					goto backout;
 				}
 				gctl_free(r);
+				changed = true;
 			}
 			created = 1;
+			uuid[0] = '\0';
 			continue;
 		} else if (l < 4 || created == 0)
-			errx(EXIT_FAILURE, "Incorrect backup format.");
+			goto invalid;
 		else if (l == 5) {
 			if (strchr(argv[4], '[') == NULL)
 				label = argv[4];
@@ -1023,6 +1072,8 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 			gctl_ro_param(r, "flags", -1, "restore");
 			gctl_ro_param(r, GPART_PARAM_INDEX, sizeof(n), &n);
 			gctl_ro_param(r, "type", -1, argv[1]);
+			if (restore_uuids)
+				gctl_ro_param(r, "uuid", -1, uuid);
 			gctl_ro_param(r, "start", -1, argv[2]);
 			gctl_ro_param(r, "size", -1, argv[3]);
 			if (rl != 0 && label != NULL)
@@ -1030,8 +1081,11 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 			gctl_ro_param(r, "alignment", -1, GPART_AUTOFILL);
 			gctl_ro_param(r, "arg0", -1, s);
 			error = gpart_autofill(r);
-			if (error != 0)
-				errc(EXIT_FAILURE, error, "autofill");
+			if (error != 0) {
+				warnc(error, "autofill");
+				gctl_free(r);
+				goto backout;
+			}
 			errstr = gctl_issue(r);
 			if (errstr != NULL && errstr[0] != '\0') {
 				gpart_print_error(errstr);
@@ -1040,6 +1094,7 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 			}
 			gctl_free(r);
 		}
+		uuid[0] = '\0';
 		if (pline == NULL || *pline != '[')
 			continue;
 		/* set attributes */
@@ -1072,6 +1127,8 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 	}
 	if (undo_restore)
 		goto backout;
+	if (ferror(stdin) || (restore_uuids && (!created || uuid[0] != '\0')))
+		goto invalid;
 	/* commit changes if needed */
 	if (strchr(flags, 'C') != NULL) {
 		for (i = 0; i < nargs; i++) {
@@ -1093,8 +1150,10 @@ gpart_restore(struct gctl_req *req, unsigned int fl __unused)
 	geom_deletetree(&mesh);
 	exit(EXIT_SUCCESS);
 
+invalid:
+	warnx("Incorrect backup format.");
 backout:
-	for (i = 0; i < nargs; i++) {
+	for (i = 0; (changed || !restore_uuids) && i < nargs; i++) {
 		s = gctl_get_ascii(req, "arg%d", i);
 		r = gctl_get_handle();
 		gctl_ro_param(r, "class", -1, classp->lg_name);

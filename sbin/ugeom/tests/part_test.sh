@@ -75,6 +75,47 @@ gpt_uuids_body()
 	atf_check_equal "$before" "$(sha256 -q invalid)"
 }
 
+atf_test_case gpt_backup_restore_uuids
+gpt_backup_restore_uuids_head()
+{
+	atf_set descr "Preserve GPT GUIDs only when requested during restore"
+}
+gpt_backup_restore_uuids_body()
+{
+	local digest disk_uuid part_uuid second_uuid
+
+	ugeom_setup
+	disk_uuid=01234567-89ab-4cde-8123-456789abcdef
+	part_uuid=abcdef01-2345-4678-9abc-def012345678
+	second_uuid=fedcba98-7654-4321-8123-456789abcdef
+	atf_check truncate -s 8m source restored clone
+	atf_check -o ignore "$ugeom" part source create -s GPT -U "$disk_uuid" disk0
+	atf_check -o ignore "$ugeom" part source add -b 64 -s 128 \
+	    -t freebsd-ufs -l data -U "$part_uuid" disk0
+	atf_check -o ignore "$ugeom" part source add -b 192 -s 128 \
+	    -t freebsd-swap -U "$second_uuid" disk0
+	atf_check -o save:extended "$ugeom" part source backup -U disk0
+	atf_check -o save:normal "$ugeom" part source backup disk0
+	atf_check -o file:normal sed '/^#/d' extended
+	atf_check -o ignore "$ugeom" part restored restore -l -U disk0 < extended
+	atf_check -o file:extended "$ugeom" part restored backup -U disk0
+	atf_check -o ignore "$ugeom" part clone restore -l disk0 < extended
+	atf_check -o file:normal "$ugeom" part clone backup disk0
+	atf_check -o save:clone_guids "$ugeom" part clone backup -U disk0
+	atf_check -o not-match:"$disk_uuid|$part_uuid|$second_uuid" cat clone_guids
+
+	digest=$(sha256 -q restored)
+	atf_check -s not-exit:0 -e match:'Incorrect backup format' \
+	    "$ugeom" part restored restore -F -U disk0 < normal
+	atf_check_equal "$digest" "$(sha256 -q restored)"
+	atf_check -o save:missing sed "/^# gpart-uuid $second_uuid/d" extended
+	atf_check -s not-exit:0 -e match:'Incorrect backup format' \
+	    "$ugeom" part restored restore -F -U disk0 < missing
+	atf_check_equal "$digest" "$(sha256 -q restored)"
+	atf_check -s not-exit:0 -e match:'requires one target provider' \
+	    "$ugeom" part restored restore -U disk0 disk1 < extended
+}
+
 atf_test_case gpt_bootcode
 gpt_bootcode_head()
 {
@@ -398,6 +439,7 @@ atf_init_test_cases()
 	atf_add_test_case topology
 	atf_add_test_case gpt_backup_restore
 	atf_add_test_case gpt_uuids
+	atf_add_test_case gpt_backup_restore_uuids
 	atf_add_test_case gpt_bootcode
 	atf_add_test_case gpt_physical_sectors
 	atf_add_test_case gpt_write_policy
