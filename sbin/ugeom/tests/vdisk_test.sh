@@ -492,6 +492,49 @@ create_vmdk_body()
 	    od -An -tu1 -j 72 -N 1 disk.vmdk
 }
 
+atf_test_case vmdk_zero_write
+vmdk_zero_write_head()
+{
+	atf_set descr "Keep zero writes to unallocated VMDK grains sparse"
+	atf_set require.user unprivileged
+}
+vmdk_zero_write_body()
+{
+	local boundary
+
+	ugeom_setup
+	boundary=$((32 * 1024 * 1024 - 512))
+	atf_check "$ugeom" vdisk disk.vmdk create -f vmdk -s 64M
+	atf_check cp disk.vmdk blank
+	atf_check truncate -s 1024 zero
+	atf_check "$ugeom" stream disk.vmdk -w -i zero -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check cmp blank disk.vmdk
+	atf_check -o file:zero "$ugeom" stream disk.vmdk -O "$boundary" \
+	    -n 1024 disk0 vdisk
+
+	# The two grains are in different grain tables.
+	atf_check truncate -s 512 payload
+	printf X >> payload
+	atf_check truncate -s 1024 payload
+	atf_check "$ugeom" stream disk.vmdk -w -i payload -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check_equal 131072 "$(stat -f %z disk.vmdk)"
+	atf_check -o file:payload "$ugeom" stream disk.vmdk -O "$boundary" \
+	    -n 1024 disk0 vdisk
+
+	atf_check cp disk.vmdk allocated
+	atf_check "$ugeom" stream disk.vmdk -w -i zero -O "$boundary" \
+	    -n 512 disk0 vdisk
+	atf_check cmp allocated disk.vmdk
+
+	atf_check "$ugeom" stream disk.vmdk -w -i zero -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check_equal 131072 "$(stat -f %z disk.vmdk)"
+	atf_check -o file:zero "$ugeom" stream disk.vmdk -O "$boundary" \
+	    -n 1024 disk0 vdisk
+}
+
 atf_test_case export_vmdks
 export_vmdks_head()
 {
@@ -534,5 +577,6 @@ atf_init_test_cases()
 	atf_add_test_case vhdx_zero_write
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
+	atf_add_test_case vmdk_zero_write
 	atf_add_test_case export_vmdks
 }

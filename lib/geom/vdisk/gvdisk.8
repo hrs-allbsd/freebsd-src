@@ -132,8 +132,10 @@ when the initial empty entry is intact.
 Other outstanding log sequences are unsupported.
 Standalone monolithic sparse VMDK images also require a writable
 backing provider that supports growth.
-VDISK marks a writable VMDK image unclean before its first write and
-clears the mark after flushing a successful write session at detach.
+Writing only zeros to an unallocated grain leaves it unallocated
+and does not modify the image.
+VDISK marks a writable VMDK image unclean before its first modification
+and clears the mark after flushing a successful write session at detach.
 VMDK images marked unclean and stream-optimized VMDK images are read-only.
 To attach an image read-only, use a read-only backing provider.
 .Pp

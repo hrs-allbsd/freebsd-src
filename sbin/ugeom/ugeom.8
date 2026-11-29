@@ -176,8 +176,8 @@ The virtual disk size must be a positive multiple of 512 bytes and cannot
 exceed 2040 GiB.
 A dynamic image initially contains just its metadata and grows as
 blocks are allocated.
-Writing only zeros to an unallocated VHD or VHDX block or to an
-unallocated QCOW or QCOW2 cluster leaves it unallocated.
+Writing only zeros to an unallocated VHD or VHDX block, QCOW or QCOW2
+cluster, or monolithic sparse VMDK grain leaves it unallocated.
 A fixed image includes a 512-byte footer in addition to the virtual disk.
 For
 .Cm vhd

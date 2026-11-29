@@ -422,6 +422,7 @@ g_vdisk_write_vmdk(struct vdisk_image *image, uint64_t off, void *src,
 {
 	struct vdisk_extent extent;
 	uint64_t base, grain, gd_index, gt_index, gt, rgt;
+	size_t i;
 	unsigned int cid;
 	char text[9];
 	int error;
@@ -432,6 +433,18 @@ g_vdisk_write_vmdk(struct vdisk_image *image, uint64_t off, void *src,
 	error = g_vdisk_map_vmdk(image, off, &extent);
 	if (error != 0)
 		return (error);
+	len = MIN(len, MIN(extent.length, 65536));
+	if (extent.zero) {
+		/* An unallocated grain already reads as zero. */
+		for (i = 0; i < len; i++) {
+			if (((const uint8_t *)src)[i] != 0)
+				break;
+		}
+		if (i == len) {
+			*completed = len;
+			return (0);
+		}
+	}
 	if (!image->u.vmdk.started_write) {
 		error = vmdk_set_unclean(image, 1);
 		if (error != 0)
@@ -445,7 +458,6 @@ g_vdisk_write_vmdk(struct vdisk_image *image, uint64_t off, void *src,
 			return (error);
 		image->u.vmdk.started_write = true;
 	}
-	len = MIN(len, MIN(extent.length, 65536));
 	if (extent.zero) {
 		gd_index = off / grain / image->u.vmdk.gt_entries * 4;
 		gt_index = off / grain % image->u.vmdk.gt_entries * 4;
