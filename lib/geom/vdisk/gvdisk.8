@@ -122,6 +122,8 @@ with no snapshots or optional feature bits.
 Allocation is limited by the coverage of the existing reference count table.
 Standalone VHDX images also require a writable backing provider
 that supports growth and a 1 MiB log.
+Writing only zeros to an unallocated payload block leaves it unallocated
+and does not update the log.
 The first BAT update in each attachment adds an aligned 1 MiB region
 to stage and journal BAT updates.
 Subsequent updates in the same attachment reuse the region.

@@ -380,6 +380,50 @@ create_vhdx_body()
 	atf_check -o file:initial "$ugeom" stream disk.vhdx disk0 vdisk inspect
 }
 
+atf_test_case vhdx_zero_write
+vhdx_zero_write_head()
+{
+	atf_set descr "Keep zero writes to unallocated VHDX blocks sparse"
+	atf_set require.user unprivileged
+}
+vhdx_zero_write_body()
+{
+	local boundary
+
+	ugeom_setup
+	boundary=$((16 * 1024 * 1024 - 512))
+	atf_check "$ugeom" vdisk disk.vhdx create -f vhdx -s 64M
+	atf_check cp disk.vhdx blank
+	atf_check truncate -s 1024 zero
+	atf_check "$ugeom" stream disk.vhdx -w -i zero -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check cmp blank disk.vhdx
+	atf_check -o file:zero "$ugeom" stream disk.vhdx -O "$boundary" \
+	    -n 1024 disk0 vdisk
+
+	# Allocate only the second block and the staging area for its BAT write.
+	atf_check truncate -s 512 payload
+	printf X >> payload
+	atf_check truncate -s 1024 payload
+	atf_check "$ugeom" stream disk.vhdx -w -i payload -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check_equal 22020096 "$(stat -f %z disk.vhdx)"
+	atf_check -o file:payload "$ugeom" stream disk.vhdx -O "$boundary" \
+	    -n 1024 disk0 vdisk
+
+	# The first block is still unallocated after the logged BAT update.
+	atf_check cp disk.vhdx allocated
+	atf_check "$ugeom" stream disk.vhdx -w -i zero -O "$boundary" \
+	    -n 512 disk0 vdisk
+	atf_check cmp allocated disk.vhdx
+
+	atf_check "$ugeom" stream disk.vhdx -w -i zero -O "$boundary" \
+	    -n 1024 disk0 vdisk
+	atf_check_equal 22020096 "$(stat -f %z disk.vhdx)"
+	atf_check -o file:zero "$ugeom" stream disk.vhdx -O "$boundary" \
+	    -n 1024 disk0 vdisk
+}
+
 atf_test_case vhdx_sector_geometry
 vhdx_sector_geometry_head()
 {
@@ -487,6 +531,7 @@ atf_init_test_cases()
 	atf_add_test_case qcow_zero_write
 	atf_add_test_case qcow_4kn
 	atf_add_test_case create_vhdx
+	atf_add_test_case vhdx_zero_write
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk
 	atf_add_test_case export_vmdks

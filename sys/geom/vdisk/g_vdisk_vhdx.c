@@ -599,13 +599,26 @@ int
 g_vdisk_write_vhdx(struct vdisk_image *image, uint64_t off, void *src,
     size_t len, size_t *completed)
 {
-	struct vdisk_extent extent;
+	struct vdisk_extent extent = {0};
 	uint64_t base;
+	size_t i;
 	int error;
 
 	error = g_vdisk_map_vhdx(image, off, &extent);
 	if (error != 0)
 		return (error);
+	len = MIN(len, MIN(extent.length, 65536));
+	if (extent.zero) {
+		/* Skip allocation and logging if the extent already reads zero. */
+		for (i = 0; i < len; i++) {
+			if (((const uint8_t *)src)[i] != 0)
+				break;
+		}
+		if (i == len) {
+			*completed = len;
+			return (0);
+		}
+	}
 	if (!image->u.vhdx.started_write) {
 		error = vhdx_begin_write(image);
 		if (error != 0) {
@@ -613,7 +626,6 @@ g_vdisk_write_vhdx(struct vdisk_image *image, uint64_t off, void *src,
 			return (error);
 		}
 	}
-	len = MIN(len, MIN(extent.length, 65536));
 	if (extent.zero) {
 		error = g_vdisk_append(image, VHDX_M1,
 		    image->u.vhdx.block_size, INT64_MAX, &base);
