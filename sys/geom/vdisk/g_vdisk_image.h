@@ -93,7 +93,8 @@ int	g_vdisk_write_qcow(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);
 int	g_vdisk_map_qcow(const struct vdisk_image *, uint64_t,
 	    struct vdisk_extent *);
-int	g_vdisk_create_vhdx(struct g_consumer *, uint64_t, uint32_t, uint32_t);
+int	g_vdisk_create_vhdx(struct g_consumer *, uint64_t, uint32_t, uint32_t,
+	    bool);
 int	g_vdisk_open_vhdx(struct vdisk_image *);
 int	g_vdisk_write_vhdx(struct vdisk_image *, uint64_t, void *, size_t,
 	    size_t *);

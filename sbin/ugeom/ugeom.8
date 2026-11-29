@@ -25,6 +25,7 @@
 .Op Fl T Ar tracksize
 .Op Fl t Ar timestamp
 .Op Fl U Ar uuid
+.Op Fl y
 .Nm
 .Cm geom Ar path
 .Op Fl E
@@ -195,6 +196,12 @@ to set the virtual logical and physical sector sizes.
 See
 .Xr gvdisk 8
 for the accepted values and defaults.
+Use
+.Fl y
+with
+.Cm vhdx
+to create reproducible empty test images with fixed identifiers.
+Later writes generate new write GUIDs.
 For
 .Cm vhd
 and

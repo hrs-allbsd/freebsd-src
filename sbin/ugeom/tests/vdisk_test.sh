@@ -423,6 +423,35 @@ create_vhdx_sectors_body()
 	atf_check test ! -e invalid
 }
 
+atf_test_case create_vhdx_reproducible
+create_vhdx_reproducible_head()
+{
+	atf_set descr "Create byte-identical empty VHDX images in test mode"
+	atf_set require.user unprivileged
+}
+create_vhdx_reproducible_body()
+{
+	local logical
+
+	ugeom_setup
+	for logical in 512 4096; do
+		atf_check "$ugeom" vdisk one.vhdx create -f vhdx -s 8M \
+		    -S "$logical" -P 4096 -y
+		atf_check "$ugeom" vdisk two.vhdx create -f vhdx -s 8M \
+		    -S "$logical" -P 4096 -y
+		atf_check cmp one.vhdx two.vhdx
+		atf_check -o match:"^Sectorsize: $logical$" "$ugeom" stream \
+		    one.vhdx disk0 vdisk inspect
+		atf_check rm one.vhdx two.vhdx
+	done
+	atf_check "$ugeom" vdisk one.vhdx create -f vhdx -s 8M -y
+	atf_check "$ugeom" vdisk two.vhdx create -f vhdx -s 8M
+	atf_check -s exit:1 -o ignore cmp one.vhdx two.vhdx
+	atf_check -s not-exit:0 -e match:'test mode requires VHDX creation' \
+	    "$ugeom" vdisk invalid create -f vhd -s 8M -y
+	atf_check test ! -e invalid
+}
+
 atf_test_case vhdx_zero_write
 vhdx_zero_write_head()
 {
@@ -687,6 +716,7 @@ atf_init_test_cases()
 	atf_add_test_case qcow_4kn
 	atf_add_test_case create_vhdx
 	atf_add_test_case create_vhdx_sectors
+	atf_add_test_case create_vhdx_reproducible
 	atf_add_test_case vhdx_zero_write
 	atf_add_test_case vhdx_sector_geometry
 	atf_add_test_case create_vmdk

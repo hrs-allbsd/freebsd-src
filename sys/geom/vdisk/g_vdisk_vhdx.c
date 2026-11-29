@@ -28,26 +28,32 @@ struct vhdx_region {
 };
 
 static void
-vhdx_create_guid(uint8_t *guid)
+vhdx_create_guid(uint8_t *guid, uint8_t test_id)
 {
 
-	arc4random_buf(guid, 16);
+	if (test_id != 0) {
+		memset(guid, 0, 16);
+		guid[15] = test_id;
+	} else {
+		arc4random_buf(guid, 16);
+	}
 	guid[7] = (guid[7] & 0x0f) | 0x40;
 	guid[8] = (guid[8] & 0x3f) | 0x80;
 }
 
 int
 g_vdisk_create_vhdx(struct g_consumer *cp, uint64_t size, uint32_t logical,
-    uint32_t physical)
+    uint32_t physical, bool testmode)
 {
 	uint8_t *buf;
 	uint8_t data[VDISK_BACKING_SECTOR] = { 0 };
 	uint8_t id[16], file_id[16], data_id[16];
 	int error;
 
-	vhdx_create_guid(id);
-	vhdx_create_guid(file_id);
-	vhdx_create_guid(data_id);
+	/* Use distinct, fixed GUIDs for disk, file and data in test mode. */
+	vhdx_create_guid(id, testmode ? 1 : 0);
+	vhdx_create_guid(file_id, testmode ? 2 : 0);
+	vhdx_create_guid(data_id, testmode ? 3 : 0);
 	buf = g_malloc(VHDX_K64, M_WAITOK);
 	vhdx_encode_metadata(buf, data, size, logical, physical, id);
 	error = g_write_data(cp, VHDX_METADATA_OFFSET, buf, VHDX_K64);

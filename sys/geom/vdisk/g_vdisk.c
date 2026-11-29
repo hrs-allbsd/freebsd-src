@@ -644,7 +644,7 @@ static int
 g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
     enum vdisk_format format, uint64_t backing_size, uint32_t logical,
     uint32_t physical, unsigned int heads, unsigned int track,
-    const intmax_t *timestamp, const struct uuid *uuid)
+    const intmax_t *timestamp, const struct uuid *uuid, bool testmode)
 {
 	struct g_consumer *cp;
 	struct g_geom *gp;
@@ -665,7 +665,7 @@ g_vdisk_create(struct g_class *mp, struct g_provider *backing, uint64_t size,
 					    format == VDISK_QCOW2);
 				else if (format == VDISK_VHDX)
 					error = g_vdisk_create_vhdx(cp, size,
-					    logical, physical);
+					    logical, physical, testmode);
 				else if (format == VDISK_VMDK)
 					error = g_vdisk_create_vmdk(cp, size,
 					    heads, track);
@@ -690,7 +690,7 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 	struct g_geom *gp;
 	struct g_provider *pp;
 	struct uuid uuid, nil_uuid = { 0 };
-	const int *nargs, *writable;
+	const int *nargs, *writable, *testmode;
 	const char *format, *uuid_text;
 	const intmax_t *size, *sectorsize, *physsectorsize, *timestamp;
 	const intmax_t *heads, *track;
@@ -782,7 +782,7 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		heads = gctl_get_param(req, "heads", &heads_len);
 		track = gctl_get_param(req, "track", &track_len);
 		if ((heads != NULL || track != NULL) &&
-		    (*version < G_VDISK_VERSION ||
+		    (*version < G_VDISK_VERSION_CHS ||
 		    !g_vdisk_create_has_chs(create_format))) {
 			gctl_error(req, "CHS options require VHD or VMDK creation.");
 			return;
@@ -793,6 +793,19 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		    *track < 1 || *track > 63))) {
 			gctl_error(req, "Use 1 to 255 heads and 1 to 63 sectors.");
 			return;
+		}
+		testmode = gctl_get_param(req, "testmode", &len);
+		if (testmode != NULL) {
+			if (len != sizeof(*testmode) ||
+			    (*testmode != 0 && *testmode != 1)) {
+				gctl_error(req, "Invalid test mode parameter.");
+				return;
+			}
+			if (*testmode != 0 && (*version < G_VDISK_VERSION ||
+			    create_format != VDISK_VHDX)) {
+				gctl_error(req, "Test mode requires VHDX creation.");
+				return;
+			}
 		}
 		timestamp = gctl_get_param(req, "timestamp", &timestamp_len);
 		uuid_text = gctl_get_param(req, "uuid", &len);
@@ -840,7 +853,8 @@ g_vdisk_ctl(struct gctl_req *req, struct g_class *mp, const char *verb)
 		error = g_vdisk_create(mp, pp, *size, create_format, backing_size,
 		    logical, physical, heads != NULL ? *heads : 0,
 		    track != NULL ? *track : 0, timestamp,
-		    uuid_text != NULL ? &uuid : NULL);
+		    uuid_text != NULL ? &uuid : NULL,
+		    testmode != NULL && *testmode != 0);
 		if (error == EEXIST)
 			gctl_error(req, "Backing provider is not zero-filled.");
 		else if (error != 0)

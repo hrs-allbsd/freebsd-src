@@ -28,9 +28,10 @@ struct g_command PUBSYM(class_commands)[] = {
 		{ 'T', "track", G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 't', "timestamp", G_VAL_OPTIONAL, G_TYPE_NUMBER },
 		{ 'U', "uuid", G_VAL_OPTIONAL, G_TYPE_STRING },
+		{ 'y', "testmode", NULL, G_TYPE_BOOL },
 		G_OPT_SENTINEL
 	    }, "-f format -s size [-S sectorsize] [-P physical-sector-size] "
-	        "[-H heads] [-T tracksize] [-t timestamp] [-U uuid] provider" },
+	        "[-H heads] [-T tracksize] [-t timestamp] [-U uuid] [-y] provider" },
 	{ "detach", 0, NULL, G_NULL_OPTS, "provider" },
 	G_CMD_SENTINEL
 };

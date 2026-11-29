@@ -33,6 +33,7 @@ geom_vdisk_load="YES"
 .Op Fl T Ar tracksize
 .Op Fl t Ar timestamp
 .Op Fl U Ar uuid
+.Op Fl y
 .Ar backing-provider
 .Nm
 .Cm detach
@@ -73,6 +74,11 @@ to the logical size.
 The virtual disk capacity must be a multiple of the logical sector size.
 The backing provider still uses 512-byte sectors.
 A 64 MiB virtual disk needs a 4 MiB backing provider.
+For reproducible tests,
+.Fl y
+uses fixed identifiers in the VHDX headers and metadata.
+Images created with this option share a virtual disk ID.
+Subsequent write sessions generate new write GUIDs as usual.
 .It Cm vmdk
 Create a monolithic sparse VMDK with 64 KiB grains.
 A 64 MiB virtual disk needs a 64 KiB backing provider.
