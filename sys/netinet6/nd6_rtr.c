@@ -3,6 +3,7 @@
  *
  * Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project.
  * All rights reserved.
+ * Copyright (c) 2026 Hiroki Sato <hrs@FreeBSD.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -38,6 +39,7 @@
 #include <sys/systm.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
+#include <sys/mutex.h>
 #include <sys/refcount.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
@@ -51,6 +53,7 @@
 #include <sys/syslog.h>
 #include <sys/queue.h>
 #include <sys/random.h>
+#include <sys/taskqueue.h>
 
 #include <net/if.h>
 #include <net/if_var.h>
@@ -94,6 +97,30 @@ static void prelist_update(struct nd_prefixctl *, struct nd_defrouter *,
 static int nd6_routelist_update(struct nd_routectl *);
 static int nd6_prefix_onlink(struct nd_prefix *);
 static int in6_get_tmp_ifid(struct in6_aliasreq *);
+static void nd6_slaac_apply(struct nd_prefixctl *, struct nd_prefix *,
+    bool, bool, time_t);
+
+#define ND6_SLAAC_MAX_PENDING 64
+
+struct nd6_slaac_work {
+	STAILQ_ENTRY(nd6_slaac_work) link;
+	struct nd_prefixctl advertisement;
+	struct nd_prefix *prefix;
+	time_t received;
+	bool auth;
+	bool mcast;
+};
+
+struct nd6_slaac_queue {
+	struct mtx lock;
+	struct task task;
+	struct ifnet *ifp;
+	STAILQ_HEAD(, nd6_slaac_work) pending;
+	u_int count;
+	bool stopped;
+};
+
+TASKQUEUE_DEFINE_THREAD(nd6_slaac);
 
 TAILQ_HEAD(nd6_drhead, nd_defrouter);
 VNET_DEFINE_STATIC(struct nd6_drhead, nd6_defrouter);
@@ -1211,6 +1238,7 @@ in6_ifadd(struct nd_prefixctl *pr, int mcast)
 	struct in6_ifaddr *ia = NULL, *ib = NULL;
 	int error, plen0;
 	struct in6_addr mask, newaddr;
+	struct epoch_tracker et;
 	int prefixlen = pr->ndpr_plen;
 	int updateflags;
 	char ip6buf[INET6_ADDRSTRLEN];
@@ -1252,7 +1280,9 @@ in6_ifadd(struct nd_prefixctl *pr, int mcast)
 	} else {
 		bool have_ifid = false;
 
-		ifa = (struct ifaddr *)in6ifa_ifpforlinklocal(ifp, 0); /* 0 is OK? */
+		NET_EPOCH_ENTER(et);
+		ifa = (struct ifaddr *)in6ifa_ifpforlinklocal(ifp, 0);
+		NET_EPOCH_EXIT(et);
 		if (ifa != NULL) {
 			ib = (struct in6_ifaddr *)ifa;
 
@@ -1276,7 +1306,10 @@ in6_ifadd(struct nd_prefixctl *pr, int mcast)
 		 */
 		if (!have_ifid) {
 			memset(&newaddr, 0, sizeof(newaddr));
-			if (in6_get_ifid(ifp, NULL, &newaddr) != 0) {
+			NET_EPOCH_ENTER(et);
+			error = in6_get_ifid(ifp, NULL, &newaddr);
+			NET_EPOCH_EXIT(et);
+			if (error != 0) {
 				nd6log((LOG_INFO,
 				    "%s: could not determine ifid for %s\n",
 				    __func__, if_name(ifp)));
@@ -1567,9 +1600,20 @@ nd6_prefix_update(struct nd_prefixctl *new, struct nd_prefix *pr)
  * - use remaininglifetime instead of storedlifetime as a variable name
  * - remove the dead code in the "two-hour" rule
  */
+static uint32_t
+nd6_slaac_remaining(uint32_t lifetime, time_t elapsed)
+{
+
+	if (lifetime == ND6_INFINITE_LIFETIME)
+		return (lifetime);
+	if (elapsed >= lifetime)
+		return (0);
+	return (lifetime - elapsed);
+}
+
 static void
 nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
-    struct in6_ifaddr *ia6, bool auth)
+    struct in6_ifaddr *ia6, bool auth, time_t received)
 {
 	struct in6_addrlifetime lt6_tmp;
 	time_t now;
@@ -1585,14 +1629,8 @@ nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
 	}
 	now = time_uptime;
 	lt6_tmp = ia6->ia6_lifetime;
-	if (lt6_tmp.ia6t_vltime == ND6_INFINITE_LIFETIME)
-		remaininglifetime = ND6_INFINITE_LIFETIME;
-	else if (now - ia6->ia6_updatetime > lt6_tmp.ia6t_vltime)
-		/* The case of "invalid" address. We should usually not see this case. */
-		remaininglifetime = 0;
-	else
-		remaininglifetime = lt6_tmp.ia6t_vltime -
-		    (now - ia6->ia6_updatetime);
+	remaininglifetime = nd6_slaac_remaining(lt6_tmp.ia6t_vltime,
+	    MAX(received - ia6->ia6_updatetime, 0));
 
 	/* when not updating, keep the current stored lifetime. */
 	lt6_tmp.ia6t_vltime = remaininglifetime;
@@ -1608,7 +1646,10 @@ nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
 	}
 
 	/* The 2 hour rule is not imposed for preferred lifetime. */
-	lt6_tmp.ia6t_pltime = new->ndpr_pltime;
+	lt6_tmp.ia6t_vltime = nd6_slaac_remaining(lt6_tmp.ia6t_vltime,
+	    now - received);
+	lt6_tmp.ia6t_pltime = nd6_slaac_remaining(new->ndpr_pltime,
+	    now - received);
 
 	in6_init_address_ltimes(pr, &lt6_tmp);
 
@@ -1643,17 +1684,141 @@ nd6_prefix_lifetime_update(struct nd_prefixctl *new, struct nd_prefix *pr,
 	IN6_IFADDR_WUNLOCK();
 }
 
+static bool
+nd6_slaac_associate(struct nd_prefix *pr, struct in6_ifaddr *ia)
+{
+	bool linked;
+
+	if (pr == NULL)
+		return (false);
+	ND6_WLOCK();
+	linked = !pr->ndpr_unlinked && !pr->ndpr_flushing;
+	if (linked) {
+		pr->ndpr_addrcnt++;
+		ia->ia6_ndpr = pr;
+	}
+	ND6_WUNLOCK();
+	return (linked);
+}
+
+static void
+nd6_slaac_worker(void *context, int pending __unused)
+{
+	struct nd6_slaac_queue *queue = context;
+	struct ifnet *ifp = queue->ifp;
+	struct nd6_slaac_work *work;
+	bool stopped, linked;
+
+	CURVNET_SET(ifp->if_vnet);
+	mtx_lock(&queue->lock);
+	while ((work = STAILQ_FIRST(&queue->pending)) != NULL) {
+		STAILQ_REMOVE_HEAD(&queue->pending, link);
+		queue->count--;
+		stopped = queue->stopped;
+		mtx_unlock(&queue->lock);
+
+		ND6_RLOCK();
+		linked = !work->prefix->ndpr_unlinked &&
+		    !work->prefix->ndpr_flushing;
+		ND6_RUNLOCK();
+		if (!stopped && linked && !VNET_IS_SHUTTING_DOWN(curvnet) &&
+		    (ifp->if_flags & (IFF_UP | IFF_DYING)) == IFF_UP &&
+		    (ifp->if_inet6->nd_flags &
+		    (ND6_IFF_ACCEPT_RTADV | ND6_IFF_IFDISABLED)) ==
+		    ND6_IFF_ACCEPT_RTADV) {
+			nd6_slaac_apply(&work->advertisement, work->prefix,
+			    work->auth, work->mcast, work->received);
+		}
+
+		ND6_WLOCK();
+		work->prefix->ndpr_slaac_pending--;
+		ND6_WUNLOCK();
+		nd6_prefix_rele(work->prefix);
+		free(work, M_IP6NDP);
+		mtx_lock(&queue->lock);
+	}
+	mtx_unlock(&queue->lock);
+	CURVNET_RESTORE();
+}
+
+void
+nd6_slaac_init(struct ifnet *ifp)
+{
+	struct nd6_slaac_queue *queue;
+
+	queue = malloc(sizeof(*queue), M_IP6NDP, M_WAITOK | M_ZERO);
+	queue->ifp = ifp;
+	mtx_init(&queue->lock, "nd6 slaac", NULL, MTX_DEF);
+	STAILQ_INIT(&queue->pending);
+	TASK_INIT(&queue->task, 0, nd6_slaac_worker, queue);
+	ifp->if_inet6->nd_slaac = queue;
+}
+
+void
+nd6_slaac_stop(struct ifnet *ifp)
+{
+	struct nd6_slaac_queue *queue;
+
+	if (ifp->if_inet6 == NULL)
+		return;
+	queue = ifp->if_inet6->nd_slaac;
+	mtx_lock(&queue->lock);
+	queue->stopped = true;
+	mtx_unlock(&queue->lock);
+	taskqueue_drain(taskqueue_nd6_slaac, &queue->task);
+}
+
+void
+nd6_slaac_destroy(struct in6_ifextra *ext)
+{
+	struct nd6_slaac_queue *queue = ext->nd_slaac;
+
+	KASSERT(queue->stopped && STAILQ_EMPTY(&queue->pending),
+	    ("IPv6 SLAAC queue is still active"));
+	mtx_destroy(&queue->lock);
+	free(queue, M_IP6NDP);
+}
+
+static void
+nd6_slaac_enqueue(struct nd_prefixctl *new, struct nd_prefix *pr, bool auth,
+    bool mcast)
+{
+	struct nd6_slaac_queue *queue = new->ndpr_ifp->if_inet6->nd_slaac;
+	struct nd6_slaac_work *work;
+
+	NET_EPOCH_ASSERT();
+	work = malloc(sizeof(*work), M_IP6NDP, M_NOWAIT);
+	if (work == NULL)
+		return;
+	work->advertisement = *new;
+	work->prefix = pr;
+	work->received = time_uptime;
+	work->auth = auth;
+	work->mcast = mcast;
+
+	ND6_WLOCK();
+	mtx_lock(&queue->lock);
+	if (!pr->ndpr_unlinked && !pr->ndpr_flushing && !queue->stopped &&
+	    queue->count < ND6_SLAAC_MAX_PENDING) {
+		nd6_prefix_ref(pr);
+		pr->ndpr_slaac_pending++;
+		STAILQ_INSERT_TAIL(&queue->pending, work, link);
+		queue->count++;
+		taskqueue_enqueue(taskqueue_nd6_slaac, &queue->task);
+		work = NULL;
+	}
+	mtx_unlock(&queue->lock);
+	ND6_WUNLOCK();
+	free(work, M_IP6NDP);
+}
+
 static void
 prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
     bool auth, int mcast)
 {
-	struct in6_ifaddr *ia6 = NULL, *ia6_match = NULL;
-	struct ifaddr *ifa;
-	struct ifnet *ifp = new->ndpr_ifp;
 	struct nd_prefix *pr;
 	int error = 0;
 	char ip6buf[INET6_ADDRSTRLEN];
-	bool has_temporary = false;
 
 	NET_EPOCH_ASSERT();
 
@@ -1711,6 +1876,21 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 	if (dr != NULL)
 		pfxrtr_add(pr, dr);
 
+	nd6_slaac_enqueue(new, pr, auth, mcast);
+	nd6_prefix_rele(pr);
+}
+
+static void
+nd6_slaac_apply(struct nd_prefixctl *new, struct nd_prefix *pr, bool auth,
+    bool mcast, time_t received)
+{
+	struct epoch_tracker et;
+	struct in6_ifaddr *ia6;
+	struct ifaddr *ifa;
+	struct ifnet *ifp = new->ndpr_ifp;
+	bool has_temporary = false, matched = false;
+	time_t elapsed;
+
 	/*
 	 * 5.5.3 (d). If the prefix advertised is not equal to the prefix of
 	 * an address configured by stateless autoconfiguration already in the
@@ -1720,9 +1900,8 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 	 * and if the Valid Lifetime is not 0, form an address (and
 	 * add it to the list). We first check if we have a matching prefix.
 	 */
+	NET_EPOCH_ENTER(et);
 	CK_STAILQ_FOREACH(ifa, &ifp->if_addrhead, ifa_link) {
-		struct in6_ifaddr *ia6;
-
 		if (ifa->ifa_addr->sa_family != AF_INET6)
 			continue;
 
@@ -1742,7 +1921,7 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 		 * An already autoconfigured address matched.
 		 * Now that we are sure there is at least one matched address.
 		 */
-		nd6_prefix_lifetime_update(new, pr, ia6, auth);
+		nd6_prefix_lifetime_update(new, pr, ia6, auth, received);
 
 		if ((ifp->if_inet6->nd_flags & ND6_IFF_STABLEADDR) != 0) {
 			/*
@@ -1768,16 +1947,21 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 				continue;
 		}
 
-		if (ia6_match == NULL) /* remember the first one */
-			ia6_match = ia6;
+		matched = true;
 	}
+	NET_EPOCH_EXIT(et);
+
+	/* Time on the queue must not extend a new address's lifetime. */
+	elapsed = time_uptime - received;
+	new->ndpr_vltime = nd6_slaac_remaining(new->ndpr_vltime, elapsed);
+	new->ndpr_pltime = nd6_slaac_remaining(new->ndpr_pltime, elapsed);
 
 	/*
 	 * 5.5.3 (d) (continued)
 	 * If no address matched and the valid lifetime is non-zero,
 	 * create a new address.
 	 */
-	if (ia6_match == NULL && new->ndpr_vltime != 0) {
+	if (!matched && new->ndpr_vltime != 0) {
 		int ifidlen;
 
 		/*
@@ -1792,13 +1976,11 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 			nd6log((LOG_INFO, "%s: invalid prefixlen %d for %s, ignored\n",
 			    __func__, pr->ndpr_plen, if_name(ifp)));
 		} else if ((ia6 = in6_ifadd(new, mcast)) != NULL) {
-			/*
-			 * note that we should use pr (not new) for reference.
-			 */
-			ND6_WLOCK();
-			pr->ndpr_addrcnt++;
-			ia6->ia6_ndpr = pr;
-			ND6_WUNLOCK();
+			if (!nd6_slaac_associate(pr, ia6)) {
+				in6_purgeaddr(&ia6->ia_ifa);
+				ifa_free(&ia6->ia_ifa);
+				return;
+			}
 
 			/*
 			 * RFC 3041 3.3 (2).
@@ -1832,8 +2014,6 @@ prelist_update(struct nd_prefixctl *new, struct nd_defrouter *dr,
 			pfxlist_onlink_check();
 		}
 	}
-
-	nd6_prefix_rele(pr);
 }
 
 /*
@@ -2635,11 +2815,12 @@ in6_tmpifadd(const struct in6_ifaddr *ia0, int forcegen, int delay)
 		    __func__));
 		return (EINVAL); /* XXX */
 	}
-	ND6_WLOCK();
-	newia->ia6_ndpr = ia0->ia6_ndpr;
-	if (newia->ia6_ndpr != NULL)
-		newia->ia6_ndpr->ndpr_addrcnt++;
-	ND6_WUNLOCK();
+	if (ia0->ia6_ndpr != NULL &&
+	    !nd6_slaac_associate(ia0->ia6_ndpr, newia)) {
+		in6_purgeaddr(&newia->ia_ifa);
+		ifa_free(&newia->ia_ifa);
+		return (ENOENT);
+	}
 	ifa_free(&newia->ia_ifa);
 
 	/*

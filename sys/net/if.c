@@ -1111,7 +1111,9 @@ if_detach_internal(struct ifnet *ifp, bool vmove)
 #ifdef INET6
 	/* Close the address timer gate before waiting for existing readers. */
 	in6_ifaddr_timer_set_active(ifp, false);
+	nd6_slaac_stop(ifp);
 #endif
+
 	/*
 	 * At this point we know the interface still was on the ifnet list
 	 * and we removed it so we are in a stable state.

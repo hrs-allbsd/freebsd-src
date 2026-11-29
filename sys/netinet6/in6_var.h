@@ -498,6 +498,8 @@ struct	in6_rrenumreq {
  * Structure pointed at by ifp->if_inet6.
  */
 struct in6_addr_events;
+struct nd6_slaac_queue;
+
 struct in6_ifextra {
 	counter_u64_t in6_ifstat[sizeof(struct in6_ifstat) / sizeof(uint64_t)];
 	counter_u64_t icmp6_ifstat[sizeof(struct icmp6_ifstat) /
@@ -513,6 +515,7 @@ struct in6_ifextra {
 	u_int		nd_dad_failures;
 	uint8_t		nd_curhoplimit;
 	TAILQ_HEAD(, nd_queue)	nd_queue;
+	struct nd6_slaac_queue *nd_slaac;
 
 	struct mld_ifsoftc {
 		/* Timers and invervals measured in seconds. */
@@ -942,6 +945,7 @@ int	in6_src_ioctl(u_long, caddr_t);
 void	in6_newaddrmsg(struct in6_ifaddr *, int);
 
 void	in6_purge_proxy_ndp(struct ifnet *);
+void	nd6_slaac_stop(struct ifnet *);
 void	in6_ifarrival(void *, struct ifnet *);
 
 /*

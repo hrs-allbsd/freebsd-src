@@ -225,6 +225,7 @@ struct nd_prefix {
 	bool	ndpr_flushing;	/* ND6 lock */
 	bool	ndpr_unlinked;	/* ND6 lock */
 	int	ndpr_addrcnt;	/* count of derived addresses */
+	u_int	ndpr_slaac_pending; /* ND6 lock */
 	volatile u_int ndpr_refcnt;
 };
 
@@ -345,6 +346,8 @@ void nd6_destroy(void);
 #endif
 void nd6_ifattach(struct ifnet *);
 void nd6_ifdetach(struct ifnet *);
+void nd6_slaac_init(struct ifnet *);
+void nd6_slaac_destroy(struct in6_ifextra *);
 int nd6_is_addr_neighbor(const struct sockaddr_in6 *, struct ifnet *);
 void nd6_option_init(void *, int, union nd_opts *);
 struct nd_opt_hdr *nd6_option(union nd_opts *);

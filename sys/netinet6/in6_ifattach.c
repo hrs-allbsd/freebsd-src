@@ -901,6 +901,7 @@ in6_ifextra_free(epoch_context_t ctx)
 	struct in6_ifextra *ext =
 	     __containerof(ctx, struct in6_ifextra, epoch_ctx);
 
+	nd6_slaac_destroy(ext);
 	COUNTER_ARRAY_FREE(ext->in6_ifstat,
 	    sizeof(struct in6_ifstat) / sizeof(uint64_t));
 	COUNTER_ARRAY_FREE(ext->icmp6_ifstat,

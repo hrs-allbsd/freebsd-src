@@ -342,6 +342,7 @@ nd6_ifattach(struct ifnet *ifp)
 
 	/* nd6 queue initialization */
 	TAILQ_INIT(&nd->nd_queue);
+	nd6_slaac_init(ifp);
 }
 
 void
@@ -1101,7 +1102,8 @@ restart:
 		    time_uptime - pr->ndpr_lastupdate <= pr->ndpr_vltime)
 			continue;
 
-		if (nd6_prefix_try_unlink(pr, &prl))
+		if (pr->ndpr_slaac_pending == 0 &&
+		    nd6_prefix_try_unlink(pr, &prl))
 			continue;
 		if ((pr->ndpr_stateflags & NDPRF_ONLINK) != 0) {
 			genid = V_nd6_list_genid;
