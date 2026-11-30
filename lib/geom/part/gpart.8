@@ -178,6 +178,14 @@ The logical block address where the partition will begin.
 A single-character suffix
 .Pq k, m, g, etc.
 is allowed to specify binary byte sizes.
+Use
+.Cm end Ns + Ns Ar offset
+to add a gap after the highest occupied logical block address.
+An offset of zero starts immediately after that block, before alignment.
+For an empty table, the offset is relative to the first usable block.
+The offset accepts the same units as an absolute start.
+The requested start is rounded up for alignment, and the partition
+must fit in the space after the last partition.
 .It Fl f Ar flags
 Additional operational flags.
 See the section entitled

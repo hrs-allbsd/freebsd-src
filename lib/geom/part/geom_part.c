@@ -449,6 +449,7 @@ gpart_autofill(struct gctl_req *req)
 	uintmax_t grade;
 	const char *g, *s;
 	int error, has_size, has_start, has_alignment;
+	bool relative;
 
 	s = gctl_get_ascii(req, "verb");
 	if (strcmp(s, "resize") == 0)
@@ -511,15 +512,17 @@ gpart_autofill(struct gctl_req *req)
 
 	s = gctl_get_ascii(req, "start");
 	has_start = (*s == '*') ? 0 : 1;
+	relative = strncmp(s, "end+", 4) == 0;
 	start = 0ULL;
 	if (has_start) {
-		error = g_parse_lba(s, pp->lg_sectorsize, &start);
+		error = g_parse_lba(s + (relative ? 4 : 0), pp->lg_sectorsize,
+		    &start);
 		if (error)
 			errc(EXIT_FAILURE, error, "Invalid start param");
 	}
 
 	/* No autofill necessary. */
-	if (has_size && has_start && !has_alignment)
+	if (has_size && has_start && !has_alignment && !relative)
 		goto done;
 
 	len = pp->lg_stripesize / pp->lg_sectorsize;
@@ -528,7 +531,6 @@ gpart_autofill(struct gctl_req *req)
 
 	/* Adjust parameters to stripeoffset */
 	offset = (pp->lg_stripeoffset / pp->lg_sectorsize) % alignment;
-	start = ALIGNUP(start + offset, alignment);
 	if (size > alignment)
 		size = ALIGNDOWN(size, alignment);
 
@@ -542,12 +544,28 @@ gpart_autofill(struct gctl_req *req)
 		errx(EXIT_FAILURE, "Final block not found for geom %s",
 		    gp->lg_name);
 	last = (off_t)strtoimax(s, NULL, 0);
+	if (relative) {
+		LIST_FOREACH(pp, &gp->lg_provider, lg_provider) {
+			s = find_provcfg(pp, "end");
+			if (s == NULL)
+				continue;
+			lba = (off_t)strtoimax(s, NULL, 0);
+			if (lba >= first)
+				first = lba + 1;
+		}
+		if (first > last || start > last - first) {
+			geom_deletetree(&mesh);
+			return (ENOSPC);
+		}
+		start += first;
+	}
+	start = ALIGNUP(start + offset, alignment);
 	grade = ~0ULL;
 	a_first = ALIGNUP(first + offset, alignment);
 	last = ALIGNDOWN(last + offset + 1, alignment) - 1;
 	if (a_first < start)
 		a_first = start;
-	while ((pp = find_provider(gp, first)) != NULL) {
+	while (!relative && (pp = find_provider(gp, first)) != NULL) {
 		s = find_provcfg(pp, "start");
 		lba = (off_t)strtoimax(s, NULL, 0);
 		a_lba = ALIGNDOWN(lba + offset, alignment);

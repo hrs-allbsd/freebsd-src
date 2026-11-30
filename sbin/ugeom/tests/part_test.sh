@@ -34,6 +34,44 @@ gpt_backup_restore_body()
 	atf_check -o file:table "$ugeom" part restore backup disk0
 }
 
+atf_test_case relative_partition_start
+relative_partition_start_head()
+{
+	atf_set descr "Place partitions at aligned offsets from the end of used space"
+}
+relative_partition_start_body()
+{
+	local before
+
+	ugeom_setup
+	atf_check truncate -s 8m image
+	atf_check -o ignore "$ugeom" part image create -s GPT disk0
+
+	# The first usable GPT sector is 40.  Align 40 + 1 upward to 48.
+	atf_check -o ignore "$ugeom" part image add -i 7 -b end+1 -a 4k \
+	    -s 16 -t freebsd-ufs disk0
+	atf_check -o ignore "$ugeom" part image add -i 2 -b +512 \
+	    -s 16 -t freebsd-ufs disk0
+	atf_check -o ignore "$ugeom" part image add -i 1 -b end+1k -a 4k \
+	    -s 16 -t freebsd-ufs disk0
+
+	atf_check -o save:table "$ugeom" part image backup disk0
+	awk 'NR > 1 { print $1, $3, $4 }' table > layout
+	atf_check -o inline:'1 536 16\n2 512 16\n7 48 16\n' sort layout
+
+	before=$(sha256 -q image)
+	atf_check -s not-exit:0 -e match:'Invalid start param' \
+	    "$ugeom" part image add -b end+ -s 16 -t freebsd-ufs disk0
+	atf_check -s not-exit:0 -e match:'autofill' \
+	    "$ugeom" part image add -b end+8m -s 16 -t freebsd-ufs disk0
+	atf_check_equal "$before" "$(sha256 -q image)"
+
+	atf_check -o ignore "$ugeom" part image add -i 3 -b end+0 \
+	    -t freebsd-ufs disk0
+	atf_check -o save:table "$ugeom" part image backup disk0
+	atf_check -o inline:'552 15792\n' awk '$1 == 3 {print $3, $4}' table
+}
+
 atf_test_case gpt_uuids
 gpt_uuids_head()
 {
@@ -488,6 +526,7 @@ atf_init_test_cases()
 {
 	atf_add_test_case topology
 	atf_add_test_case gpt_backup_restore
+	atf_add_test_case relative_partition_start
 	atf_add_test_case gpt_uuids
 	atf_add_test_case gpt_test_uuids
 	atf_add_test_case gpt_backup_restore_uuids
