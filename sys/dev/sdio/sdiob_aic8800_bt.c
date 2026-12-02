@@ -415,6 +415,8 @@ aic_bt_program(struct sdiob_softc *sc, const struct firmware **fw,
 	error = aic_read_config(sc, AIC_FN, 0x07, &value);
 	if (error != 0)
 		goto restore_enable;
+	/* A mailbox write may take effect even when its reply is lost. */
+	sc->aic_reset_required = true;
 	if (value != 1) {
 		value = 1;
 		error = aic_rw_direct(sc, AIC_FN, 0x07, true, &value);
@@ -473,9 +475,12 @@ restore_enable:
 		sc->cardinfo.f[AIC_FN].cur_blksize =
 		    rollback_ok ? block_size : 0;
 	if (!rollback_ok) {
+		sc->aic_reset_required = true;
 		*stage = "restore SDIO configuration";
 		return (EIO);
 	}
+	if (error == 0)
+		sc->aic_reset_required = false;
 	return (error);
 }
 

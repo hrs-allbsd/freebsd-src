@@ -28,6 +28,7 @@ struct sdiob_softc {
 	struct cam_periph		*periph;
 	union ccb			*ccb;
 	bool				recovering;
+	bool				aic_reset_required;
 	struct task			discover_task;
 
 	/* Newbus side. */

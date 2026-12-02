@@ -1159,6 +1159,11 @@ sdiob_reselect_task(void *context, int pending __unused)
 		if (sc->child[i] != NULL && device_is_attached(sc->child[i]))
 			goto out;
 	}
+	if (sc->aic_reset_required) {
+		xpt_print(path, "AIC8800D80 firmware recovery requires reset\n");
+		req->error = ENOTRECOVERABLE;
+		goto out;
+	}
 	req->error = cam_periph_acquire(periph);
 	if (req->error != 0)
 		goto out;
