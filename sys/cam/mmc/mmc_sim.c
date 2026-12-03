@@ -52,36 +52,35 @@ mmc_sim_task(void *arg, int pending)
 {
 	struct mmc_sim *mmc_sim;
 	struct ccb_trans_settings *cts;
+	union ccb *ccb;
 	int rv;
 
 	mmc_sim = arg;
 
-	if (mmc_sim->ccb == NULL)
+	mtx_lock(&mmc_sim->mtx);
+	ccb = mmc_sim->ccb;
+	mtx_unlock(&mmc_sim->mtx);
+	if (ccb == NULL)
 		return;
 
-	cts = &mmc_sim->ccb->cts;
-	switch (mmc_sim->ccb->ccb_h.func_code) {
+	cts = &ccb->cts;
+	switch (ccb->ccb_h.func_code) {
 	case XPT_MMC_GET_TRAN_SETTINGS:
 		rv = MMC_SIM_GET_TRAN_SETTINGS(mmc_sim->dev, &cts->proto_specific.mmc);
-		if (rv != 0)
-			mmc_sim->ccb->ccb_h.status = CAM_REQ_INVALID;
-		else
-			mmc_sim->ccb->ccb_h.status = CAM_REQ_CMP;
 		break;
 	case XPT_MMC_SET_TRAN_SETTINGS:
 		rv = MMC_SIM_SET_TRAN_SETTINGS(mmc_sim->dev, &cts->proto_specific.mmc);
-		if (rv != 0)
-			mmc_sim->ccb->ccb_h.status = CAM_REQ_INVALID;
-		else
-			mmc_sim->ccb->ccb_h.status = CAM_REQ_CMP;
 		break;
 	default:
-		panic("Unsupported ccb func %x\n", mmc_sim->ccb->ccb_h.func_code);
-		break;
+		panic("Unsupported ccb func %x\n", ccb->ccb_h.func_code);
 	}
 
-	xpt_done(mmc_sim->ccb);
+	ccb->ccb_h.status = rv == 0 ? CAM_REQ_CMP : CAM_REQ_INVALID;
+	/* A completion can immediately submit the next CCB. */
+	mtx_lock(&mmc_sim->mtx);
 	mmc_sim->ccb = NULL;
+	mtx_unlock(&mmc_sim->mtx);
+	xpt_done(ccb);
 }
 
 
