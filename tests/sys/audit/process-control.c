@@ -26,6 +26,7 @@
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/uio.h>
+#include <sys/ucred.h>
 #include <sys/ktrace.h>
 #include <sys/mman.h>
 #include <sys/procctl.h>
@@ -668,6 +669,55 @@ ATF_TC_CLEANUP(setreuid_success, tc)
  * setregid(2) fails only when the current user is not root. So no test case for
  * failure mode since the required_user="root"
  */
+
+
+ATF_TC_WITH_CLEANUP(setcred_success);
+ATF_TC_HEAD(setcred_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Tests audit of successful setcred(2)");
+}
+
+ATF_TC_BODY(setcred_success, tc)
+{
+	struct setcred cred = SETCRED_INITIALIZER;
+	FILE *pipefd;
+
+	pid = getpid();
+	cred.sc_uid = geteuid();
+	snprintf(pcregex, sizeof(pcregex),
+	    "setcred.*euid.*%d.*return,success", pid);
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(0, setcred(SETCREDF_UID, &cred, sizeof(cred)));
+	check_audit(fds, pcregex, pipefd);
+}
+
+ATF_TC_CLEANUP(setcred_success, tc)
+{
+	cleanup();
+}
+
+ATF_TC_WITH_CLEANUP(setcred_failure);
+ATF_TC_HEAD(setcred_failure, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Tests audit of failed setcred(2)");
+}
+
+ATF_TC_BODY(setcred_failure, tc)
+{
+	struct setcred cred = SETCRED_INITIALIZER;
+	FILE *pipefd;
+
+	pid = getpid();
+	snprintf(pcregex, sizeof(pcregex), "setcred.*%d.*return,failure", pid);
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(-1, setcred(0, &cred, 0));
+	check_audit(fds, pcregex, pipefd);
+}
+
+ATF_TC_CLEANUP(setcred_failure, tc)
+{
+	cleanup();
+}
 
 
 ATF_TC_WITH_CLEANUP(setresuid_success);
@@ -1614,6 +1664,8 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, setreuid_success);
 	ATF_TP_ADD_TC(tp, setregid_success);
+	ATF_TP_ADD_TC(tp, setcred_success);
+	ATF_TP_ADD_TC(tp, setcred_failure);
 	ATF_TP_ADD_TC(tp, setresuid_success);
 	ATF_TP_ADD_TC(tp, setresgid_success);
 
