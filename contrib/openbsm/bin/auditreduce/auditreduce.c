@@ -638,6 +638,7 @@ main(int argc, char **argv)
 	struct group *grp;
 	struct passwd *pw;
 	struct tm tm;
+	struct au_event_ent *event;
 	au_event_t *n;
 	FILE *fp;
 	int i;
@@ -817,6 +818,16 @@ main(int argc, char **argv)
 			usage("Unknown option");
 		}
 	}
+	/* Load the event-to-class map before entering capability mode. */
+	if (ISOPTSET(opttochk, OPT_c)) {
+		setauevent();
+		event = getauevent();
+		if (event == NULL || au_preselect(event->ae_number, &maskp,
+		    AU_PRS_BOTH, AU_PRS_USECACHE) < 0)
+			errx(EXIT_FAILURE, "Cannot load audit event classes");
+		endauevent();
+	}
+
 	argv += optind;
 	argc -= optind;
 
