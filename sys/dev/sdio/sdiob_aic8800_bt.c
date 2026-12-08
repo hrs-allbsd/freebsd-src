@@ -30,6 +30,8 @@
 #define AIC8800D80_SDIO_F1_PID	0x0082
 #define AIC8800D80_SDIO_F2_PID	0x0182
 
+#define CCCR_BUS_WIDTH_MASK	0x03
+
 #define AIC_ID_ADDR	0x40500000u
 #define AIC_BLOCK	512
 #define AIC_FN		1
@@ -109,6 +111,71 @@ aic_read_direct(struct sdiob_softc *sc, uint8_t fn, uint32_t reg,
 }
 
 static int
+aic_bt_set_bus(struct sdiob_softc *sc)
+{
+	const uint32_t clock = 12000000;
+	struct cam_periph *periph = sc->periph;
+	struct ccb_trans_settings_mmc *cts;
+	union ccb *ccb = sc->ccb;
+	uint8_t cap, speed, width;
+	int error;
+
+	error = aic_read_direct(sc, 0, SD_IO_CCCR_CARDCAP, &cap);
+	if (error != 0 || (cap & CCCR_CC_LSC) != 0)
+		return (error);
+	error = aic_read_direct(sc, 0, SD_IO_CCCR_SPEED, &speed);
+	if (error != 0 || (speed & CCCR_SPEED_BSS_MASK) != 0)
+		return (error);
+
+	memset(ccb, 0, sizeof(*ccb));
+	xpt_setup_ccb(&ccb->ccb_h, periph->path, CAM_PRIORITY_NORMAL);
+	ccb->ccb_h.func_code = XPT_GET_TRAN_SETTINGS;
+	xpt_action(ccb);
+	if ((ccb->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP)
+		return (EIO);
+
+	cts = &ccb->cts.proto_specific.mmc;
+	if ((cts->host_caps & MMC_CAP_4_BIT_DATA) == 0 ||
+	    cts->host_f_max < clock || cts->ios.timing != bus_timing_normal)
+		return (0);
+
+	error = aic_read_direct(sc, 0, SD_IO_CCCR_BUS_WIDTH, &width);
+	if (error != 0)
+		return (error);
+
+	/* An incomplete switch can leave the card and host out of sync. */
+	sc->aic_reset_required = true;
+	if ((width & CCCR_BUS_WIDTH_MASK) != CCCR_BUS_WIDTH_4) {
+		width &= ~CCCR_BUS_WIDTH_MASK;
+		width |= CCCR_BUS_WIDTH_4;
+		error = aic_rw_direct(sc, 0, SD_IO_CCCR_BUS_WIDTH, true, &width);
+		if (error != 0)
+			return (error);
+	}
+
+	memset(ccb, 0, sizeof(*ccb));
+	xpt_setup_ccb(&ccb->ccb_h, periph->path, CAM_PRIORITY_NORMAL);
+	ccb->ccb_h.func_code = XPT_MMC_SET_TRAN_SETTINGS;
+	ccb->ccb_h.timeout = 1000;
+	cts->ios_valid = MMC_CLK | MMC_BW;
+	cts->ios.clock = clock;
+	cts->ios.bus_width = bus_width_4;
+	error = cam_periph_runccb(ccb, NULL, CAM_FLAG_NONE, 0, NULL);
+	if (error != 0)
+		return (error);
+	if ((ccb->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP)
+		return (EIO);
+
+	error = aic_read_direct(sc, 0, SD_IO_CCCR_BUS_WIDTH, &width);
+	if (error != 0)
+		return (error);
+	if ((width & CCCR_BUS_WIDTH_MASK) != CCCR_BUS_WIDTH_4)
+		return (EIO);
+	sc->aic_reset_required = false;
+	return (0);
+}
+
+static int
 aic_receive(struct sdiob_softc *sc, uint16_t opcode, uint32_t address,
     bool read_request, unsigned reply_size, uint32_t *result,
     const char **stage)
@@ -162,6 +229,9 @@ aic_receive(struct sdiob_softc *sc, uint16_t opcode, uint32_t address,
 	return (error);
 }
 
+static int aic_read_config(struct sdiob_softc *, uint8_t, uint32_t,
+    uint8_t *);
+
 /* One request at a time. Stop on the first transfer or response error. */
 static int
 aic_command(struct sdiob_softc *sc, uint16_t opcode, uint32_t address,
@@ -183,7 +253,10 @@ aic_command(struct sdiob_softc *sc, uint16_t opcode, uint32_t address,
 
 	*stage = "flow credits";
 	for (unsigned i = 0; i < 50; i++) {
-		error = aic_read_direct(sc, AIC_FN, 3, &value);
+		if (opcode == AIC_MEM_READ && address == AIC_ID_ADDR)
+			error = aic_read_config(sc, AIC_FN, 3, &value);
+		else
+			error = aic_read_direct(sc, AIC_FN, 3, &value);
 		if (error != 0)
 			return (error);
 		if (value * sizeof(tx) >= txlen)
@@ -219,7 +292,18 @@ aic_command(struct sdiob_softc *sc, uint16_t opcode, uint32_t address,
 
 	if ((sc->periph->flags & CAM_PERIPH_INVALID) != 0)
 		return (ENXIO);
-	*stage = "command FIFO";
+	/*
+	 * Allow the mailbox to settle before the initial chip ID request.
+	 * Do not delay each firmware write.
+	 */
+	if (opcode == AIC_MEM_READ && address == AIC_ID_ADDR) {
+		*stage = "chip ID command settle";
+		error = aic_pause(sc, 20000);
+		if (error != 0)
+			return (error);
+		*stage = "chip ID command FIFO";
+	} else
+		*stage = "command FIFO";
 	error = sdiob_rw_extended_cam(sc, AIC_FN, 0x10, true, tx, false,
 	    txlen / AIC_BLOCK, AIC_BLOCK);
 	if (error != 0)
@@ -320,6 +404,15 @@ aic_apply_table(struct sdiob_softc *sc, const uint8_t **records,
 			    value, sizeof(value), NULL, stage);
 			if (error != 0)
 				return (error);
+			/* Pace patch writes during in-place recovery. */
+			if (sc->recovering) {
+				cam_periph_unlock(sc->periph);
+				pause_sbt("aicpace", 19 * SBT_1MS / 32,
+				    0, C_PREL(1));
+				cam_periph_lock(sc->periph);
+				if ((sc->periph->flags & CAM_PERIPH_INVALID) != 0)
+					return (ENXIO);
+			}
 		}
 		if (kind == 4)
 			DELAY(100);
@@ -507,6 +600,11 @@ sdiob_aic8800_bt_load(struct sdiob_softc *sc)
 	int error = 0;
 
 	cam_periph_assert(periph, MA_OWNED);
+	error = aic_bt_set_bus(sc);
+	if (error != 0) {
+		xpt_print(periph->path, "AIC8800D80 SDIO bus setup: %d\n", error);
+		return (error);
+	}
 	cam_periph_unlock(periph);
 	for (unsigned int i = 0; i < nitems(fw); i++) {
 		stage = aic_images[i].name;
