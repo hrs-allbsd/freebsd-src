@@ -372,6 +372,8 @@ bluetooth_reselect()
 		ngctl shutdown "$dev:" || return 1
 	fi
 	sysctl "hw.sdiob.aic8800_bt_reselect=$bus" || return 1
+	# Delay the first HCI Reset after reloading firmware.
+	sleep 0.01 || return 1
 
 	/usr/sbin/bth4 "$dev" "$tty" "$baud" </dev/null >/dev/null 2>&1 &
 	pid=$!
