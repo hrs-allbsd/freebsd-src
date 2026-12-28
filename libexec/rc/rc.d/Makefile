@@ -116,6 +116,7 @@ BLOCKLIST=	blacklistd \
 CONFGROUPS.${MK_BLUETOOTH}+=	BLUETOOTH
 BLUETOOTHPACKAGE=		bluetooth
 BLUETOOTH=	bluetooth \
+		bth4 \
 		bthidd \
 		hcsecd \
 		rfcomm_pppd_server \

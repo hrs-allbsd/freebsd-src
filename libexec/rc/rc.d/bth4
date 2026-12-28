@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright 2026 Hiroki Sato <hrs@FreeBSD.org>
+#
+# PROVIDE: bth4
+# REQUIRE: DAEMON
+# BEFORE: LOGIN
+# KEYWORD: nojail shutdown
+
+. /etc/rc.subr
+
+name="bth4"
+desc="Connect a Bluetooth H4 UART to the Bluetooth stack"
+rcvar="bth4_enable"
+command="/usr/sbin/bth4"
+pidfile="/var/run/bth4.pid"
+start_cmd="bth4_start"
+stop_precmd="bth4_detach"
+
+bth4_detach()
+{
+	[ -n "$rc_pid" ] || return 0
+	if ngctl show "${bth4_node}hci:" >/dev/null 2>&1; then
+		service bluetooth stop "$bth4_node" || return 1
+	fi
+	return 0
+}
+
+bth4_start()
+{
+	local n pid unit
+
+	unit=${bth4_node#bth4}
+	case "$unit" in
+	''|*[!0-9]*) warn "Invalid bth4_node"; return 1 ;;
+	esac
+	if [ "$unit" = "$bth4_node" ] || [ ! -c "$bth4_tty" ]; then
+		warn "Set bth4_node to bth4N and bth4_tty to a dedicated UART"
+		return 1
+	fi
+	case "$bth4_baud" in
+	''|0|*[!0-9]*) warn "Set bth4_baud to the controller baud rate"; return 1 ;;
+	esac
+	if ngctl show "$bth4_node:" >/dev/null 2>&1; then
+		warn "$bth4_node is already in use"
+		return 1
+	fi
+
+	daemon -p "$pidfile" -o /var/log/bth4.log \
+	    "$command" "$bth4_node" "$bth4_tty" "$bth4_baud" || return 1
+	# bth4 publishes its transport node only after HCI Reset succeeds.
+	for n in 1 2 3 4 5; do
+		sleep 1
+		pid=$(check_pidfile "$pidfile" "$command")
+		[ -n "$pid" ] || break
+		if ngctl show "$bth4_node:" >/dev/null 2>&1; then
+			if service bluetooth start "$bth4_node"; then
+				echo "Bluetooth $bth4_node connected."
+				return 0
+			fi
+			break
+		fi
+	done
+	# Terminating the transport also removes its attached stack.
+	pid=$(check_pidfile "$pidfile" "$command")
+	[ -z "$pid" ] || kill -TERM "$pid"
+	warn "Could not connect $bth4_node"
+	return 1
+}
+
+load_rc_config "$name"
+run_rc_command "$1"
