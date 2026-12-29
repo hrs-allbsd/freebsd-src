@@ -256,11 +256,22 @@ rk3528_sdhci_set_uhs_timing(device_t dev, struct sdhci_slot *slot)
 		return;
 	mtx_assert(&slot->mtx, MA_OWNED);
 	/* Use the standard explicit STOP path, including error recovery. */
+#ifdef MMCCAM
+	if (slot->host.ios.timing != bus_timing_mmc_ddr52)
+		slot->quirks &= ~SDHCI_QUIRK_BROKEN_AUTO_STOP;
+	else
+		slot->quirks |= SDHCI_QUIRK_BROKEN_AUTO_STOP;
+#else
 	slot->quirks |= SDHCI_QUIRK_BROKEN_AUTO_STOP;
+#endif
 	bus_write_2(r, sc->vendor + 0x2c,
 	    (bus_read_2(r, sc->vendor + 0x2c) & ~2U) | 1U);
 	clock = bus_read_2(r, SDHCI_CLOCK_CONTROL);
 	bus_write_2(r, SDHCI_CLOCK_CONTROL, clock & ~SDHCI_CLOCK_CARD_EN);
+#ifdef MMCCAM
+	/* A timing-only switch at the same rate skips set_clock(). */
+	rk3528_sdhci_bypass(sc);
+#endif
 	mode = bus_read_2(r, SDHCI_HOST_CONTROL2) & ~SDHCI_CTRL2_UHS_MASK;
 	if (slot->host.ios.timing == bus_timing_mmc_ddr52)
 		mode |= SDHCI_CTRL2_UHS_DDR50;

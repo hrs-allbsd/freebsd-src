@@ -1089,14 +1089,14 @@ mmc_set_timing(struct cam_periph *periph,
 		err = mmc_sd_switch(periph, ccb, SD_SWITCH_MODE_SET, SD_SWITCH_GROUP1, value, switch_res);
 	}
 
+	if (err != MMC_ERR_NONE)
+		return (err);
 	/* Set high-speed timing on the host */
 	struct ccb_trans_settings_mmc *cts;
 	cts = &ccb->cts.proto_specific.mmc;
 	cts->ios.timing = timing;
 	cts->ios_valid = MMC_BT;
-	sdda_set_host_ios(ccb);
-
-	return (err);
+	return (sdda_set_host_ios(ccb));
 }
 
 static void
@@ -1120,7 +1120,8 @@ sdda_start_init_task(void *context, int pending)
 }
 
 static int
-sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width)
+sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width,
+    bool ddr52)
 {
 	struct sdda_softc *softc = (struct sdda_softc *)periph->softc;
 	struct mmc_params *mmcp = &periph->path->device->mmc_ident_data;
@@ -1139,7 +1140,8 @@ sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width)
 			value = EXT_CSD_BUS_WIDTH_4;
 			break;
 		case bus_width_8:
-			value = EXT_CSD_BUS_WIDTH_8;
+			value = ddr52 ? EXT_CSD_BUS_WIDTH_8_DDR :
+			    EXT_CSD_BUS_WIDTH_8;
 			break;
 		default:
 			panic("Invalid bus width %d", width);
@@ -1165,6 +1167,10 @@ sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width)
 	cts = &ccb->cts.proto_specific.mmc;
 	cts->ios.bus_width = width;
 	cts->ios_valid = MMC_BW;
+	if (ddr52) {
+		cts->ios.timing = bus_timing_mmc_ddr52;
+		cts->ios_valid |= MMC_BT;
+	}
 	return (sdda_set_host_ios(ccb));
 }
 
@@ -1196,7 +1202,7 @@ sdda_sdr104(struct cam_periph *periph, union ccb *ccb, uint32_t clock,
 	struct ccb_trans_settings_mmc *cts = &ccb->cts.proto_specific.mmc;
 	int error;
 
-	error = sdda_set_bus_width(periph, ccb, bus_width_4);
+	error = sdda_set_bus_width(periph, ccb, bus_width_4, false);
 	if (error != 0)
 		return (error);
 	error = sdda_sd_mode(periph, ccb, SD_SWITCH_SDR104_MODE,
@@ -1307,6 +1313,7 @@ sdda_start_init(void *context, union ccb *start_ccb)
 	int host_f_max;
 	uint8_t card_type;
 	bool sdr104 = false, sdr25 = false;
+	bool ddr52;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("sdda_start_init\n"));
 	/* periph was held for us when this task was enqueued */
@@ -1499,6 +1506,14 @@ finish_hs_tests:
 			f_max = 25000000;
 		}
 	}
+	/* Only use DDR on an eight-bit host with fixed 1.8 V signalling. */
+	ddr52 = (mmcp->card_features & CARD_FEATURE_MMC) != 0 &&
+	    f_max > 25000000 && f_max <= MMC_TYPE_HS_52_MAX &&
+	    (host_caps & MMC_CAP_8_BIT_DATA) != 0 &&
+	    (host_caps & MMC_CAP_MMC_DDR52_180) != 0 &&
+	    (host_caps & MMC_CAP_SIGNALING_180) != 0 &&
+	    (host_caps & (MMC_CAP_SIGNALING_120 | MMC_CAP_SIGNALING_330)) == 0 &&
+	    isset(&softc->vccq_180, bus_timing_mmc_ddr52);
 	/* Select signalling for the fastest supported MMC timing. */
 	if (mmcp->card_features & CARD_FEATURE_18V)
 		cts->ios.vccq = vccq_180;
@@ -1549,7 +1564,25 @@ finish_hs_tests:
 		   bus_width_str(desired_bus_width),
 		   bus_width_str(max_host_bus_width),
 		   bus_width_str(max_card_bus_width)));
-	sdda_set_bus_width(periph, start_ccb, desired_bus_width);
+	err = sdda_set_bus_width(periph, start_ccb, desired_bus_width, ddr52);
+	if (err != 0) {
+		xpt_print(periph->path, "Cannot set bus width (error %d)\n", err);
+		softc->state = SDDA_STATE_INVALID;
+		return;
+	}
+	if (ddr52) {
+		uint8_t ext[512];
+
+		/* Verify a data transfer before publishing the disk. */
+		err = mmc_send_ext_csd(periph, start_ccb, ext, sizeof(ext));
+		if (err != 0 || (ext[EXT_CSD_HS_TIMING] & 0xf) !=
+		    EXT_CSD_HS_TIMING_HS || memcmp(ext + EXT_CSD_SEC_CNT,
+		    softc->raw_ext_csd + EXT_CSD_SEC_CNT, 4) != 0) {
+			xpt_print(periph->path, "DDR52 EXT_CSD verification failed\n");
+			softc->state = SDDA_STATE_INVALID;
+			return;
+		}
+	}
 
 configured:
 	softc->state = SDDA_STATE_NORMAL;
@@ -1955,7 +1988,8 @@ sddastart(struct cam_periph *periph, union ccb *start_ccb)
 		mmcio->cmd.data->data = bp->bio_data;
 		mmcio->cmd.data->len = MMC_SECTOR_SIZE * count;
 		mmcio->cmd.data->flags = (bp->bio_cmd == BIO_READ ? MMC_DATA_READ : MMC_DATA_WRITE);
-		/* Direct h/w to issue CMD12 upon completion */
+		/* The host may issue CMD12 explicitly or use Auto CMD12. */
+		memset(&mmcio->stop, 0, sizeof(mmcio->stop));
 		if (count > 1) {
 			mmcio->cmd.data->flags |= MMC_DATA_MULTI;
 			mmcio->stop.opcode = MMC_STOP_TRANSMISSION;

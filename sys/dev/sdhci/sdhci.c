@@ -126,7 +126,7 @@ static void sdhci_cam_poll(struct cam_sim *sim);
 static int sdhci_cam_request(struct sdhci_slot *slot, union ccb *ccb);
 static int sdhci_cam_settran_settings(struct sdhci_slot *slot, union ccb *ccb);
 static void sdhci_cam_clock_task(void *, int);
-static int sdhci_cam_update_ios(struct sdhci_slot *slot);
+static int sdhci_cam_update_ios(struct sdhci_slot *slot, bool change_ddr);
 #endif
 
 /* helper routines */
@@ -1682,6 +1682,8 @@ sdhci_req_done(struct sdhci_slot *slot)
 		struct ccb_mmcio *mmcio;
 		mmcio = &ccb->mmcio;
 
+		if ((slot->flags & STOP_STARTED) != 0 && mmcio->cmd.error == 0)
+			mmcio->cmd.error = mmcio->stop.error;
 		ccb->ccb_h.status =
 		    (mmcio->cmd.error == 0 ? CAM_REQ_CMP : CAM_REQ_CMP_ERR);
 		xpt_done(ccb);
@@ -2086,17 +2088,17 @@ sdhci_start(struct sdhci_slot *slot)
 		return;
 	}
 
-	/*
-	 * Old stack doesn't use this!
-	 * Enabling this code causes significant performance degradation
-	 * and IRQ storms on BBB, Wandboard behaves fine.
-	 * Not using this code does no harm...
-	if (!(slot->flags & STOP_STARTED) && mmcio->stop.opcode != 0) {
+	/* DDR52 hosts with broken Auto CMD12 need an explicit stop. */
+	if (slot->host.ios.timing == bus_timing_mmc_ddr52 &&
+	    (slot->quirks & SDHCI_QUIRK_BROKEN_AUTO_STOP) != 0 &&
+	    (slot->flags & STOP_STARTED) == 0 &&
+	    mmcio->cmd.data != NULL &&
+	    (mmcio->cmd.data->flags & MMC_DATA_MULTI) != 0 &&
+	    mmcio->stop.opcode == MMC_STOP_TRANSMISSION) {
 		slot->flags |= STOP_STARTED;
 		sdhci_start_command(slot, &mmcio->stop);
 		return;
 	}
-	*/
 	if (__predict_false(sdhci_debug > 1))
 		slot_printf(slot, "result: %d\n", mmcio->cmd.error);
 	if (mmcio->cmd.error == 0 &&
@@ -2840,8 +2842,10 @@ sdhci_cam_settran_settings(struct sdhci_slot *slot, union ccb *ccb)
 	struct mmc_ios *ios;
 	const struct mmc_ios *new_ios;
 	const struct ccb_trans_settings_mmc *cts;
+	bool was_ddr;
 
 	ios = &slot->host.ios;
+	was_ddr = ios->timing == bus_timing_mmc_ddr52;
 	cts = &ccb->cts.proto_specific.mmc;
 	new_ios = &cts->ios;
 
@@ -2887,12 +2891,12 @@ sdhci_cam_settran_settings(struct sdhci_slot *slot, union ccb *ccb)
 			slot_printf(slot, "VCCQ => %d\n", ios->vccq);
 	}
 
-	/* XXX Provide a way to call a chip-specific IOS update, required for TI */
-	return (sdhci_cam_update_ios(slot));
+	return (sdhci_cam_update_ios(slot,
+	    was_ddr != (ios->timing == bus_timing_mmc_ddr52)));
 }
 
 static int
-sdhci_cam_update_ios(struct sdhci_slot *slot)
+sdhci_cam_update_ios(struct sdhci_slot *slot, bool change_ddr)
 {
 	struct mmc_ios *ios = &slot->host.ios;
 
@@ -2925,12 +2929,15 @@ sdhci_cam_update_ios(struct sdhci_slot *slot)
 	} else {
 		panic("Invalid bus width: %d", ios->bus_width);
 	}
-	if (ios->timing == bus_timing_hs &&
+	if ((ios->timing == bus_timing_hs ||
+	    ios->timing == bus_timing_mmc_ddr52) &&
 	    !(slot->quirks & SDHCI_QUIRK_DONT_SET_HISPD_BIT))
 		slot->hostctrl |= SDHCI_CTRL_HISPD;
 	else
 		slot->hostctrl &= ~SDHCI_CTRL_HISPD;
 	WR1(slot, SDHCI_HOST_CONTROL, slot->hostctrl);
+	if (change_ddr)
+		SDHCI_SET_UHS_TIMING(slot->bus, slot);
 	/* Some controllers like reset after bus changes. */
 	if(slot->quirks & SDHCI_QUIRK_RESET_ON_IOS)
 		SDHCI_RESET(slot->bus, slot,
