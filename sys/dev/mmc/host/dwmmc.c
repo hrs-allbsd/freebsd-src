@@ -1840,7 +1840,23 @@ dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block)
 		}
 		DELAY(10);
 	}
-	if (error != 0 && dwmmc_ctrl_reset(sc, SDMMC_CTRL_FIFO_RESET) != 0)
+	/*
+	 * An incomplete start-bit error can leave the data path stalled
+	 * across FIFO resets.  Reload the clock after resetting the CIU
+	 * and ask the sampler to check a previously good phase.
+	 */
+	if (error == ETIMEDOUT && (pending & SDMMC_INTMASK_SBE) != 0 &&
+	    (pending & SDMMC_INTMASK_DTO) == 0) {
+		uint32_t enable = READ4(sc, SDMMC_CLKENA);
+
+		if (dwmmc_ctrl_reset(sc, SDMMC_CTRL_RESET |
+		    SDMMC_CTRL_FIFO_RESET) != 0 ||
+		    dwmmc_sd_update_clock(sc, enable, 0) != 0)
+			error = EIO;
+		else
+			error = EAGAIN;
+	} else if (error != 0 &&
+	    dwmmc_ctrl_reset(sc, SDMMC_CTRL_FIFO_RESET) != 0)
 		error = EIO;
 	WRITE4(sc, SDMMC_RINTSTS, events);
 	WRITE4(sc, SDMMC_TMOUT, timeout);

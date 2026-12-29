@@ -122,6 +122,8 @@ rockchip_dwmmc_probe(device_t dev)
 #define RK3528_SDMMC_SAMPLE	0x60028
 #define RK3528_PHASE_STEP	15
 #define RK3528_PHASE_POINTS	(360 / RK3528_PHASE_STEP)
+#define RK3528_RESYNC_PER_SBE	4
+#define RK3528_RESYNC_PER_SCAN	8
 
 static int
 rk3528_sd_tuning_probe(struct dwmmc_softc *sc, uint64_t rate, unsigned phase)
@@ -153,18 +155,48 @@ static int
 rk3528_sd_scan(struct dwmmc_softc *sc)
 {
 	bool good[RK3528_PHASE_POINTS];
-	unsigned best, length, run, phase;
+	unsigned attempts, best, length, phase, run, safe, total;
 	uint64_t rate;
 	int error;
 
 	if (clk_get_freq(sc->ciu, &rate) != 0 || rate < 2)
 		return (EIO);
 	rate /= 2;
+	run = safe = total = 0;
+	phase = 0;
 	for (unsigned i = 0; i < nitems(good); i++) {
 		error = rk3528_sd_tuning_probe(sc, rate, i * RK3528_PHASE_STEP);
+		if (error == EAGAIN) {
+			/*
+			 * Resume only after a matching block at the center
+			 * of the longest passing run seen so far.
+			 */
+			if (safe == 0)
+				return (ETIMEDOUT);
+			attempts = 0;
+			do {
+				if (attempts == RK3528_RESYNC_PER_SBE ||
+				    total == RK3528_RESYNC_PER_SCAN)
+					return (ETIMEDOUT);
+				attempts++;
+				total++;
+				DELAY(1000);
+				error = rk3528_sd_tuning_probe(sc, rate, phase);
+				if (error != 0 && error != EAGAIN &&
+				    error != EILSEQ && error != ETIMEDOUT)
+					return (error);
+			} while (error != 0);
+			/* Do not count the failed phase as a passing tap. */
+			error = EILSEQ;
+		}
 		if (error != 0 && error != EILSEQ && error != ETIMEDOUT)
 			return (error);
 		good[i] = error == 0;
+		run = good[i] ? run + 1 : 0;
+		if (run > safe) {
+			safe = run;
+			phase = (i - run / 2) * RK3528_PHASE_STEP;
+		}
 	}
 	best = length = 0;
 	for (unsigned i = 0; i < nitems(good); i++) {
@@ -182,6 +214,8 @@ rk3528_sd_scan(struct dwmmc_softc *sc)
 	    (best + (length - 1) / 2) % nitems(good) * RK3528_PHASE_STEP;
 	for (int i = 0; i < 3; i++) {
 		error = rk3528_sd_tuning_probe(sc, rate, phase);
+		if (error == EAGAIN)
+			return (ETIMEDOUT);
 		if (error != 0)
 			return (error);
 	}
