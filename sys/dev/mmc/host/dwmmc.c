@@ -108,6 +108,7 @@
 #define	PENDING_CMD	0x01
 #define	PENDING_STOP	0x02
 #define	CARD_INIT_DONE	0x04
+#define	RTO_PENDING	0x08
 
 #define	DWMMC_DATA_ERR_FLAGS	(SDMMC_INTMASK_DRT | SDMMC_INTMASK_DCRC \
 				|SDMMC_INTMASK_SBE | SDMMC_INTMASK_EBE)
@@ -418,6 +419,12 @@ dwmmc_tasklet(struct dwmmc_softc *sc)
 		if (dma_done(sc, cmd) != 0)
 			return; /* Failed reset: retain request and DMA mapping. */
 	}
+	if (sc->flags & RTO_PENDING) {
+		if (!sc->cmd_done && cmd->error == MMC_ERR_TIMEOUT)
+			return;
+		callout_stop(&sc->dma_deadline);
+		sc->flags &= ~RTO_PENDING;
+	}
 	if (sc->idmac_guard && cmd->error != MMC_ERR_NONE)
 		sc->cmd_done = 1;
 	if (!sc->use_pio && cmd->data != NULL &&
@@ -453,6 +460,29 @@ dwmmc_tasklet(struct dwmmc_softc *sc)
 	}
 }
 
+/*
+ * A late CMD_DONE must never be consumed by the next command.  The
+ * deadline callout is idle for commands without a DMA mapping.
+ */
+static void
+dwmmc_rto_timeout(void *arg)
+{
+	struct dwmmc_softc *sc = arg;
+
+	DWMMC_ASSERT_LOCKED(sc);
+	if ((sc->flags & RTO_PENDING) == 0)
+		return;
+	sc->flags &= ~RTO_PENDING;
+	if (READ4(sc, SDMMC_RINTSTS) & SDMMC_INTMASK_CMD_DONE)
+		WRITE4(sc, SDMMC_RINTSTS, SDMMC_INTMASK_CMD_DONE);
+	else {
+		sc->dma_fault = true;
+		device_printf(sc->dev, "CMD%u: no CMD_DONE after RTO; "
+		    "controller disabled\n", sc->curcmd->opcode);
+	}
+	dwmmc_tasklet(sc);
+}
+
 static void
 dwmmc_intr(void *arg)
 {
@@ -482,6 +512,21 @@ dwmmc_intr(void *arg)
 	reg = READ4(sc, SDMMC_MINTSTS);
 	if (reg) {
 		dprintf("%s 0x%08x\n", __func__, reg);
+
+		/* RTO and CMD_DONE can arrive in separate interrupts. */
+		if (sc->idmac_guard && cmd->data == NULL &&
+		    !sc->dma_map_loaded && !sc->cmd_done &&
+		    cmd->error == MMC_ERR_NONE &&
+		    (reg & (DWMMC_ERR_FLAGS | SDMMC_INTMASK_CMD_DONE)) ==
+		    SDMMC_INTMASK_RTO) {
+			sc->flags |= RTO_PENDING;
+			callout_reset_sbt(&sc->dma_deadline, 10 * SBT_1MS, 0,
+			    dwmmc_rto_timeout, sc, 0);
+		} else if ((sc->flags & RTO_PENDING) != 0 &&
+		    (reg & (DWMMC_ERR_FLAGS & ~SDMMC_INTMASK_RTO)) != 0) {
+			callout_stop(&sc->dma_deadline);
+			sc->flags &= ~RTO_PENDING;
+		}
 
 		if (reg & DWMMC_CMD_ERR_FLAGS) {
 			dprintf("cmd err 0x%08x cmd 0x%08x\n",
@@ -958,7 +1003,7 @@ dwmmc_detach(device_t dev)
 	sc = device_get_softc(dev);
 
 	DWMMC_LOCK(sc);
-	if (sc->dma_map_loaded) {
+	if (sc->dma_map_loaded || (sc->flags & RTO_PENDING) != 0) {
 		DWMMC_UNLOCK(sc);
 		return (EBUSY);
 	}
@@ -968,7 +1013,8 @@ dwmmc_detach(device_t dev)
 		return (ret);
 
 	DWMMC_LOCK(sc);
-	if (sc->dma_map_loaded || (!sc->use_pio && dma_stop(sc) != 0)) {
+	if (sc->dma_map_loaded || (sc->flags & RTO_PENDING) != 0 ||
+	    (!sc->use_pio && dma_stop(sc) != 0)) {
 		DWMMC_UNLOCK(sc);
 		return (EBUSY);
 	}
