@@ -1058,18 +1058,43 @@ free_scan:
 }
 
 static int
+sdiob_query_error(union ccb *ccb, cam_flags camflags, uint32_t sense_flags)
+{
+
+	/* CAM has no retries left, but the caller retries this timeout. */
+	if ((ccb->ccb_h.status & CAM_STATUS_MASK) == CAM_REQ_CMP_ERR &&
+	    ccb->mmcio.cmd.error == MMC_ERR_TIMEOUT)
+		sense_flags |= SF_NO_PRINT;
+	return (cam_periph_error(ccb, camflags, sense_flags));
+}
+
+static int
 sdiob_select_command(struct cam_periph *periph, union ccb *ccb,
     uint32_t opcode, uint32_t arg, uint32_t flags, uint32_t *response)
 {
+	bool retry;
 	int error;
 
+	/* Retry only the initial CMD5 with a zero argument. */
+	retry = opcode == IO_SEND_OP_COND && arg == 0;
+again:
 	memset(ccb, 0, sizeof(*ccb));
 	xpt_setup_ccb(&ccb->ccb_h, periph->path, CAM_PRIORITY_NORMAL);
 	cam_fill_mmcio(&ccb->mmcio, 0, NULL, CAM_DIR_NONE, opcode, arg,
 	    flags, NULL, 500);
-	error = cam_periph_runccb(ccb, sdioerror, CAM_FLAG_NONE, 0, NULL);
+	error = cam_periph_runccb(ccb, retry ? sdiob_query_error : sdioerror,
+	    CAM_FLAG_NONE, 0, NULL);
 	if (error == 0 && ccb->mmcio.cmd.error != MMC_ERR_NONE)
 		error = EIO;
+	if (retry && error == EIO && ccb->mmcio.cmd.error == MMC_ERR_TIMEOUT) {
+		retry = false;
+		cam_periph_unlock(periph);
+		pause_sbt("sdioqry", 10 * SBT_1MS, 0, 0);
+		cam_periph_lock(periph);
+		if ((periph->flags & CAM_PERIPH_INVALID) != 0)
+			return (ENXIO);
+		goto again;
+	}
 	if (error == 0)
 		*response = ccb->mmcio.cmd.resp[0];
 	return (error);
