@@ -1406,7 +1406,9 @@ finish_hs_tests:
 		}
 	}
 	/* Select signalling for the fastest supported MMC timing. */
-	if (isset(&softc->vccq_120, bus_timing_mmc_ddr52))
+	if (mmcp->card_features & CARD_FEATURE_18V)
+		cts->ios.vccq = vccq_180;
+	else if (isset(&softc->vccq_120, bus_timing_mmc_ddr52))
 		cts->ios.vccq = vccq_120;
 	else if (isset(&softc->vccq_180, bus_timing_mmc_ddr52))
 		cts->ios.vccq = vccq_180;

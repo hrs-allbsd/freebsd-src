@@ -98,6 +98,7 @@ typedef enum {
 	PROBE_SDIO_INIT,
 	PROBE_MMC_INIT,
 	PROBE_SEND_APP_OP_COND,
+	PROBE_SD_CMD11,
 	PROBE_GET_CID,
 	PROBE_GET_CSD,
 	PROBE_SEND_RELATIVE_ADDR,
@@ -121,6 +122,7 @@ static char *probe_action_text[] = {
 	"PROBE_SDIO_INIT",
 	"PROBE_MMC_INIT",
 	"PROBE_SEND_APP_OP_COND",
+	"PROBE_SD_CMD11",
 	"PROBE_GET_CID",
 	"PROBE_GET_CSD",
 	"PROBE_SEND_RELATIVE_ADDR",
@@ -176,6 +178,7 @@ typedef struct {
 	uint32_t	host_ocr;
 	uint32_t	host_caps;
 	uint32_t	flags;
+#define PROBE_FLAG_NO_S18R	0x2 /* Retry at 3.3 V only */
 #define PROBE_FLAG_ACMD_SENT	0x1 /* CMD55 is sent, card expects ACMD */
 	struct cam_periph *periph;
 } mmcprobe_softc;
@@ -721,12 +724,16 @@ mmcprobe_start(struct cam_periph *periph, union ccb *start_ccb)
 			/*
 			 * We set CCS bit because we do support SDHC cards.
 			 * XXX: Don't set CCS if no response to CMD8.
-			 *
-			 * MMCCAM cannot issue CMD11 and complete the voltage
-			 * switch yet.  Keep S18R clear even in a cached OCR.
 			 */
 			mmcio->cmd.arg = MMC_OCR_CCS |
 			    (mmcp->card_ocr & ~MMC_OCR_S18R);
+			if (mmcp->card_ocr != 0 &&
+			    (mmcp->card_features & (CARD_FEATURE_SD20 |
+			    CARD_FEATURE_SDIO)) == CARD_FEATURE_SD20 &&
+			    (softc->flags & PROBE_FLAG_NO_S18R) == 0 &&
+			    (softc->host_caps & MMC_CAP_SD_CMD11) != 0 &&
+			    (softc->host_caps & MMC_CAP_SIGNALING_180) != 0)
+				mmcio->cmd.arg |= MMC_OCR_S18R;
 			mmcio->cmd.flags = MMC_RSP_R3 | MMC_CMD_BCR;
 		} else {
 			mmcio->cmd.opcode = MMC_APP_CMD; /* CMD 55 */
@@ -736,7 +743,13 @@ mmcprobe_start(struct cam_periph *periph, union ccb *start_ccb)
 		mmcio->stop.opcode = 0;
 		break;
 
-	case PROBE_GET_CID: /* XXX move to mmc_da */
+	case PROBE_SD_CMD11:
+		/* Run the complete switch on the SIM settings taskqueue. */
+		init_standard_ccb(start_ccb, XPT_MMC_SET_TRAN_SETTINGS);
+		cts->ios_valid = MMC_SD_CMD11;
+		break;
+
+	case PROBE_GET_CID:
 		init_standard_ccb(start_ccb, XPT_MMC_IO);
 		mmcio->cmd.opcode = MMC_ALL_SEND_CID;
 		mmcio->cmd.arg = 0;
@@ -810,6 +823,14 @@ mmcprobe_done(struct cam_periph *periph, union ccb *done_ccb)
 	softc = (mmcprobe_softc *)periph->softc;
 	path = done_ccb->ccb_h.path;
 	priority = done_ccb->ccb_h.pinfo.priority;
+
+	if (softc->action != PROBE_SD_CMD11 &&
+	    (done_ccb->ccb_h.func_code == XPT_MMC_SET_TRAN_SETTINGS ||
+	    done_ccb->ccb_h.func_code == XPT_MMC_GET_TRAN_SETTINGS) &&
+	    (done_ccb->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP) {
+		PROBE_SET_ACTION(softc, PROBE_INVALID);
+		goto finish;
+	}
 
 	switch (softc->action) {
 	case PROBE_RESET:
@@ -1024,10 +1045,12 @@ mmcprobe_done(struct cam_periph *periph, union ccb *done_ccb)
 				CAM_DEBUG(done_ccb->ccb_h.path, CAM_DEBUG_PROBE,
 				    ("-> sending OCR to card\n"));
 			} else {
-				/* We already know the OCR and despite of that we
-				 * are processing the answer to ACMD41 -> move on
-				 */
-				PROBE_SET_ACTION(softc, PROBE_GET_CID);
+				if ((mmcio->cmd.arg & MMC_OCR_S18R) != 0 &&
+				    (mmcio->cmd.resp[0] & MMC_OCR_S18A) != 0) {
+					PROBE_SET_ACTION(softc, PROBE_SD_CMD11);
+				} else {
+					PROBE_SET_ACTION(softc, PROBE_GET_CID);
+				}
 			}
 			/* Getting an answer to ACMD41 means the card has memory */
 			mmcp->card_features |= CARD_FEATURE_MEMORY;
@@ -1047,6 +1070,18 @@ mmcprobe_done(struct cam_periph *periph, union ccb *done_ccb)
 
 		break;
 	}
+	case PROBE_SD_CMD11:
+		if ((done_ccb->ccb_h.status & CAM_STATUS_MASK) == CAM_REQ_CMP) {
+			path->device->mmc_ident_data.card_features |= CARD_FEATURE_18V;
+			PROBE_SET_ACTION(softc, PROBE_GET_CID);
+		} else {
+			xpt_print(path, "CMD11 failed, retrying at 3.3 V\n");
+			memset(&path->device->mmc_ident_data, 0,
+			    sizeof(path->device->mmc_ident_data));
+			softc->flags = PROBE_FLAG_NO_S18R;
+			PROBE_SET_ACTION(softc, PROBE_POWER_OFF);
+		}
+		break;
 	case PROBE_GET_CID: /* XXX move to mmc_da */
 	{
 		mmcio = &done_ccb->mmcio;
@@ -1148,6 +1183,7 @@ mmcprobe_done(struct cam_periph *periph, union ccb *done_ccb)
 		panic("default: case in mmc_probe_done()");
 	}
 
+finish:
 	if (softc->action == PROBE_INVALID &&
 	  (path->device->flags & CAM_DEV_UNCONFIGURED) == 0) {
 		xpt_async(AC_LOST_DEVICE, path, NULL);

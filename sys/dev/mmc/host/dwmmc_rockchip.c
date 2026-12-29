@@ -191,13 +191,13 @@ rk3528_sd_tune(struct dwmmc_softc *sc)
 		    phase, length);
 	return (0);
 }
+#endif
 
 static int
 rk3528_sd_signal_voltage(struct dwmmc_softc *sc, bool low_voltage)
 {
 	return (gpio_pin_set_active(sc->signal_gpio, low_voltage));
 }
-#endif
 
 static int
 rockchip_dwmmc_attach(device_t dev)
@@ -221,7 +221,6 @@ rockchip_dwmmc_attach(device_t dev)
 		break;
 	}
 
-#ifndef MMCCAM
 	if (type == RK3528 && OF_hasprop(ofw_bus_get_node(dev),
 	    "freebsd,sd-vqmmc-gpios")) {
 		rc = gpio_pin_get_by_ofw_property(dev, ofw_bus_get_node(dev),
@@ -236,11 +235,12 @@ rockchip_dwmmc_attach(device_t dev)
 			return (rc);
 		}
 		sc->set_signal_voltage = rk3528_sd_signal_voltage;
+#ifndef MMCCAM
 		if (syscon_get_by_ofw_property(dev, 0, "rockchip,grf",
 		    &sc->tuning_grf) == 0)
 			sc->tune = rk3528_sd_tune;
-	}
 #endif
+	}
 	sc->update_ios = &dwmmc_rockchip_update_ios;
 	rc = dwmmc_attach(dev);
 	if (rc != 0 && sc->signal_gpio != NULL) {

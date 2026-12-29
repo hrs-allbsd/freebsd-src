@@ -155,6 +155,7 @@ struct idmac_desc {
 
 static void dwmmc_next_operation(struct dwmmc_softc *);
 static int dwmmc_setup_bus(struct dwmmc_softc *, int);
+static int dwmmc_sd_update_clock(struct dwmmc_softc *, uint32_t, uint32_t);
 static int dma_done(struct dwmmc_softc *, struct mmc_command *);
 static int dma_stop(struct dwmmc_softc *);
 static void dwmmc_dma_timeout(void *);
@@ -782,8 +783,16 @@ parse_fdt(struct dwmmc_softc *sc)
 	}
 
 	if (sc->set_signal_voltage != NULL &&
-	    sc->mmc_helper.vmmc_supply != NULL)
+	    sc->mmc_helper.vmmc_supply != NULL) {
+#ifdef MMCCAM
+		/* Own the supply so the first power-off can cycle the card. */
+		error = regulator_enable(sc->mmc_helper.vmmc_supply);
+		if (error != 0)
+			goto fail;
+		sc->host.caps |= MMC_CAP_SD_CMD11;
+#endif
 		sc->host.caps |= MMC_CAP_SIGNALING_180;
+	}
 
 	/* Take dwmmc out of reset */
 	if (sc->hwreset != NULL) {
@@ -963,6 +972,7 @@ dwmmc_attach(device_t dev)
 				   SDMMC_INTMASK_CD));
 	WRITE4(sc, SDMMC_CTRL, SDMMC_CTRL_INT_ENABLE);
 
+#ifndef MMCCAM
 	/*
 	 * A card left initialized by firmware can reject S18R until its
 	 * supply is cycled.  Establish a fresh power-on state before CMD0.
@@ -985,6 +995,7 @@ dwmmc_attach(device_t dev)
 			sc->host.caps &= ~MMC_CAP_SIGNALING_180;
 		}
 	}
+#endif
 
 	/*
 	 * Schedule a card detection as we won't get an interrupt
@@ -1143,30 +1154,48 @@ dwmmc_update_ios(device_t brdev, device_t reqdev)
 
 	if (ios->power_mode == power_off && sc->set_signal_voltage != NULL) {
 		/* DAT0 can remain low after an incomplete CMD11. */
-		WRITE4(sc, SDMMC_CLKENA, 0);
-		WRITE4(sc, SDMMC_CMD, SDMMC_CMD_UPD_CLK_ONLY | SDMMC_CMD_START);
-		for (int i = 0; i < 1000; i++) {
-			if ((READ4(sc, SDMMC_CMD) & SDMMC_CMD_START) == 0)
-				break;
-			DELAY(1);
-		}
+#ifdef MMCCAM
+		ret = dwmmc_sd_update_clock(sc, 0, 0);
+		if (ret != 0)
+			return (ret);
+#else
+		(void)dwmmc_sd_update_clock(sc, 0, 0);
+#endif
 	}
 	mmc_fdt_set_power(&sc->mmc_helper, ios->power_mode);
-		if (ios->power_mode == power_off && sc->set_signal_voltage != NULL &&
+	if (ios->power_mode == power_off && sc->set_signal_voltage != NULL &&
 	    sc->mmc_helper.vmmc_supply != NULL) {
 		ret = regulator_status(sc->mmc_helper.vmmc_supply, &supply_status);
 		if (ret != 0)
 			return (ret);
+#ifdef MMCCAM
+		if (supply_status != 0)
+			return (EIO);
+		DELAY(10000);
+#else
 		if (supply_status == REGULATOR_STATUS_ENABLED)
 			return (EIO);
 		DELAY(1000);
+#endif
 		WRITE4(sc, SDMMC_UHS_REG,
 		    READ4(sc, SDMMC_UHS_REG) & ~SDMMC_UHS_REG_18V);
 		ret = sc->set_signal_voltage(sc, false);
 		if (ret != 0)
 			return (ret);
+#ifdef MMCCAM
+		ios->vccq = vccq_330;
+		ios->clock = 0;
+		return (0);
+#endif
 	}
-
+#ifdef MMCCAM
+	if (ios->power_mode == power_up &&
+	    (sc->host.caps & MMC_CAP_SD_CMD11) != 0) {
+		ret = regulator_status(sc->mmc_helper.vmmc_supply, &supply_status);
+		if (ret != 0 || supply_status != REGULATOR_STATUS_ENABLED)
+			return (ret != 0 ? ret : EIO);
+	}
+#endif
 
 	if (ios->bus_width == bus_width_8)
 		WRITE4(sc, SDMMC_CTYPE, SDMMC_CTYPE_8BIT);
@@ -1655,7 +1684,6 @@ dwmmc_next_operation(struct dwmmc_softc *sc)
 #endif
 }
 
-#ifndef MMCCAM
 static int
 dwmmc_sd_update_clock(struct dwmmc_softc *sc, uint32_t enable,
     uint32_t flags)
@@ -1724,6 +1752,40 @@ dwmmc_sd_voltage_switch(struct dwmmc_softc *sc, struct mmc_command *cmd)
 	return (MMC_ERR_NONE);
 }
 
+#ifdef MMCCAM
+static int
+dwmmc_cam_cmd11(struct dwmmc_softc *sc)
+{
+	struct mmc_command cmd = { 0 };
+	int error;
+
+	if ((sc->host.caps & MMC_CAP_SD_CMD11) == 0)
+		return (EOPNOTSUPP);
+	DWMMC_LOCK(sc);
+	if (sc->curcmd != NULL || sc->dma_active || sc->dma_fault ||
+	    sc->host.ios.vccq != vccq_330 ||
+	    sc->host.ios.power_mode != power_on ||
+	    sc->host.ios.clock == 0 || sc->host.ios.clock > 400000 ||
+	    sc->host.ios.bus_width != bus_width_1) {
+		DWMMC_UNLOCK(sc);
+		return (EBUSY);
+	}
+	error = dwmmc_sd_voltage_switch(sc, &cmd);
+	if (error == MMC_ERR_NONE)
+		sc->host.ios.vccq = vccq_180;
+	else {
+		/* Abort the voltage switch state before a normal clock update. */
+		if (dwmmc_ctrl_reset(sc, SDMMC_CTRL_RESET) != 0)
+			error = MMC_ERR_TIMEOUT;
+		WRITE4(sc, SDMMC_RINTSTS, DWMMC_CMD_ERR_FLAGS |
+		    SDMMC_INTMASK_HTO | SDMMC_INTMASK_CMD_DONE | SDMMC_INTMASK_HLE);
+	}
+	DWMMC_UNLOCK(sc);
+	if (error == MMC_ERR_TIMEOUT)
+		return (ETIMEDOUT);
+	return (error == MMC_ERR_NONE ? 0 : EIO);
+}
+#else
 /*
  * CMD19 returns 64 bytes.  Read this block through the FIFO so that an
  * expected CRC error during the sweep does not fault the data DMA path.
@@ -2002,17 +2064,20 @@ dwmmc_set_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 
 	new_ios = &cts->ios;
 
-	/*
-	 * MMCCAM cannot change the signalling voltage yet.  Accept the
-	 * default only if the controller is already in 3.3 V mode.
-	 * Validate before changing any other fields in a combined request.
-	 */
+	if ((cts->ios_valid & MMC_SD_CMD11) != 0) {
+		if (cts->ios_valid != MMC_SD_CMD11)
+			return (EINVAL);
+		return (dwmmc_cam_cmd11(sc));
+	}
+
+	/* Only CMD11 may enter 1.8 V.  Later requests confirm the mode. */
 	if (cts->ios_valid & MMC_VCCQ) {
-		if (new_ios->vccq != vccq_330 ||
-		    (READ4(sc, SDMMC_UHS_REG) & SDMMC_UHS_REG_18V) != 0)
+		bool low = (READ4(sc, SDMMC_UHS_REG) & SDMMC_UHS_REG_18V) != 0;
+		if (low ? (new_ios->vccq != vccq_180 || ios->vccq != vccq_180) :
+		    new_ios->vccq != vccq_330)
 			return (EOPNOTSUPP);
 		if (cts->ios_valid == MMC_VCCQ) {
-			ios->vccq = vccq_330;
+			ios->vccq = new_ios->vccq;
 			return (0);
 		}
 	}
