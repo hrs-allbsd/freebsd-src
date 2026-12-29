@@ -121,8 +121,6 @@ DECLARE_CLASS(dwmmc_driver);
 int dwmmc_attach(device_t);
 int dwmmc_detach(device_t);
 
-#ifndef MMCCAM
 int dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block);
-#endif
 
 #endif

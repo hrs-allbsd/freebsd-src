@@ -119,7 +119,6 @@ rockchip_dwmmc_probe(device_t dev)
 	return (BUS_PROBE_VENDOR);
 }
 
-#ifndef MMCCAM
 #define RK3528_SDMMC_SAMPLE	0x60028
 #define RK3528_PHASE_STEP	15
 #define RK3528_PHASE_POINTS	(360 / RK3528_PHASE_STEP)
@@ -191,7 +190,6 @@ rk3528_sd_tune(struct dwmmc_softc *sc)
 		    phase, length);
 	return (0);
 }
-#endif
 
 static int
 rk3528_sd_signal_voltage(struct dwmmc_softc *sc, bool low_voltage)
@@ -235,11 +233,9 @@ rockchip_dwmmc_attach(device_t dev)
 			return (rc);
 		}
 		sc->set_signal_voltage = rk3528_sd_signal_voltage;
-#ifndef MMCCAM
 		if (syscon_get_by_ofw_property(dev, 0, "rockchip,grf",
 		    &sc->tuning_grf) == 0)
 			sc->tune = rk3528_sd_tune;
-#endif
 	}
 	sc->update_ios = &dwmmc_rockchip_update_ios;
 	rc = dwmmc_attach(dev);

@@ -790,6 +790,8 @@ parse_fdt(struct dwmmc_softc *sc)
 		if (error != 0)
 			goto fail;
 		sc->host.caps |= MMC_CAP_SD_CMD11;
+		if (sc->tune != NULL && (sc->host.caps & MMC_CAP_UHS_SDR104))
+			sc->host.caps |= MMC_CAP_SD_TUNE;
 #endif
 		sc->host.caps |= MMC_CAP_SIGNALING_180;
 	}
@@ -1785,7 +1787,8 @@ dwmmc_cam_cmd11(struct dwmmc_softc *sc)
 		return (ETIMEDOUT);
 	return (error == MMC_ERR_NONE ? 0 : EIO);
 }
-#else
+#endif
+
 /*
  * CMD19 returns 64 bytes.  Read this block through the FIFO so that an
  * expected CRC error during the sweep does not fault the data DMA path.
@@ -1797,7 +1800,7 @@ dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block)
 	    SDMMC_INTMASK_FRUN;
 	const uint32_t done = SDMMC_INTMASK_DTO | SDMMC_INTMASK_CMD_DONE;
 	const uint32_t events = errors | done | SDMMC_INTMASK_RXDR;
-	uint32_t pending;
+	uint32_t pending, timeout;
 	int error, words;
 
 	DWMMC_LOCK(sc);
@@ -1806,7 +1809,9 @@ dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block)
 		return (EBUSY);
 	}
 	WRITE4(sc, SDMMC_RINTSTS, events);
-	WRITE4(sc, SDMMC_TMOUT, 0xffffffff);
+	timeout = READ4(sc, SDMMC_TMOUT);
+	/* Bound the data wait even when a bad tap loses the start bit. */
+	WRITE4(sc, SDMMC_TMOUT, (0xffffu << 8) | 0xff);
 	WRITE4(sc, SDMMC_BLKSIZ, 64);
 	WRITE4(sc, SDMMC_BYTCNT, 64);
 	WRITE4(sc, SDMMC_CMDARG, 0);
@@ -1818,7 +1823,10 @@ dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block)
 	words = 0;
 	for (int i = 0; i < 500; i++) {
 		pending = READ4(sc, SDMMC_RINTSTS);
-		if ((pending & errors) != 0) {
+		/* A bad response can precede the end of the data phase. */
+		if ((pending & errors) != 0 &&
+		    (pending & (SDMMC_INTMASK_DTO | SDMMC_INTMASK_DRT |
+		    SDMMC_INTMASK_RTO | SDMMC_INTMASK_HLE)) != 0) {
 			error = EILSEQ;
 			break;
 		}
@@ -1832,13 +1840,15 @@ dwmmc_read_tuning_block(struct dwmmc_softc *sc, uint32_t *block)
 		}
 		DELAY(10);
 	}
-	WRITE4(sc, SDMMC_RINTSTS, events);
 	if (error != 0 && dwmmc_ctrl_reset(sc, SDMMC_CTRL_FIFO_RESET) != 0)
 		error = EIO;
+	WRITE4(sc, SDMMC_RINTSTS, events);
+	WRITE4(sc, SDMMC_TMOUT, timeout);
 	DWMMC_UNLOCK(sc);
 	return (error);
 }
 
+#ifndef MMCCAM
 static int
 dwmmc_tune(device_t brdev, device_t reqdev, bool hs400)
 {
@@ -2064,6 +2074,16 @@ dwmmc_set_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 
 	new_ios = &cts->ios;
 
+	if ((cts->ios_valid & MMC_SD_TUNE) != 0) {
+		if ((sc->host.caps & MMC_CAP_SD_TUNE) == 0)
+			return (EOPNOTSUPP);
+		if (cts->ios_valid != MMC_SD_TUNE ||
+		    ios->timing != bus_timing_uhs_sdr104 ||
+		    ios->bus_width != bus_width_4 || ios->vccq != vccq_180 ||
+		    ios->clock == 0 || ios->power_mode != power_on)
+			return (EINVAL);
+		return (sc->tune(sc));
+	}
 	if ((cts->ios_valid & MMC_SD_CMD11) != 0) {
 		if (cts->ios_valid != MMC_SD_CMD11)
 			return (EINVAL);

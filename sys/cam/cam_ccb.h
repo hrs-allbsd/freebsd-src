@@ -1098,6 +1098,7 @@ struct ccb_trans_settings_mmc {
 #define MMC_BM		(1 << 7)
 #define MMC_VCCQ        (1 << 8)
 #define	MMC_SD_CMD11	(1 << 9) /* SD CMD11 and signal switch */
+#define	MMC_SD_TUNE	(1 << 10) /* Tune SD sampling with CMD19 */
 	uint32_t ios_valid;
 /* The folowing is used only for GET_TRAN_SETTINGS */
 	uint32_t	host_ocr;
@@ -1133,6 +1134,7 @@ struct ccb_trans_settings_mmc {
 #define	MMC_CAP_DRIVER_TYPE_D	(1 << 23) /* Can do Driver Type D */
 
 #define	MMC_CAP_SD_CMD11	(1 << 24) /* Host handles CMD11 and VCCQ */
+#define	MMC_CAP_SD_TUNE		(1 << 25) /* Host implements MMC_SD_TUNE */
 	uint32_t host_caps;
 	uint32_t host_max_data;
 };

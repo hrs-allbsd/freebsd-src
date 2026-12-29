@@ -1013,7 +1013,7 @@ mmc_sd_switch(struct cam_periph *periph, union ccb *ccb,
 	mmc_d.data = res;
 	mmc_d.flags = MMC_DATA_READ;
 
-	arg = mode << 31;			/* 0 - check, 1 - set */
+	arg = (uint32_t)mode << 31;			/* 0 - check, 1 - set */
 	arg |= 0x00FFFFFF;
 	arg &= ~(0xF << (grp * 4));
 	arg |= value << (grp * 4);
@@ -1028,9 +1028,10 @@ mmc_sd_switch(struct cam_periph *periph, union ccb *ccb,
 		       /*mmc_data*/ &mmc_d,
 		       /*timeout*/ 0);
 
-	cam_periph_runccb(ccb, sddaerror, CAM_FLAG_NONE, /*sense_flags*/0, NULL);
-	err = mmc_handle_reply(ccb);
-	return (err);
+	err = cam_periph_runccb(ccb, sddaerror, CAM_FLAG_NONE, 0, NULL);
+	if (err != 0 || R1_STATUS(ccb->mmcio.cmd.resp[0]) != 0)
+		return (MMC_ERR_FAILED);
+	return (mmc_handle_reply(ccb));
 }
 
 /*
@@ -1118,7 +1119,7 @@ sdda_start_init_task(void *context, int pending)
 	xpt_free_ccb(new_ccb);
 }
 
-static void
+static int
 sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width)
 {
 	struct sdda_softc *softc = (struct sdda_softc *)periph->softc;
@@ -1157,14 +1158,40 @@ sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width)
 
 	if (err != MMC_ERR_NONE) {
 		CAM_DEBUG(periph->path, CAM_DEBUG_PERIPH, ("Error %d when setting bus width on the card\n", err));
-		return;
+		return (EIO);
 	}
 	/* Now card is done, set the host to the same width */
 	struct ccb_trans_settings_mmc *cts;
 	cts = &ccb->cts.proto_specific.mmc;
 	cts->ios.bus_width = width;
 	cts->ios_valid = MMC_BW;
-	sdda_set_host_ios(ccb);
+	return (sdda_set_host_ios(ccb));
+}
+
+static int
+sdda_sdr104(struct cam_periph *periph, union ccb *ccb, uint32_t clock)
+{
+	struct ccb_trans_settings_mmc *cts;
+	uint8_t res[64];
+	int error;
+
+	error = sdda_set_bus_width(periph, ccb, bus_width_4);
+	if (error != 0)
+		return (error);
+	error = mmc_sd_switch(periph, ccb, SD_SWITCH_MODE_SET,
+	    SD_SWITCH_GROUP1, SD_SWITCH_SDR104_MODE, res);
+	if (error != MMC_ERR_NONE || (res[16] & 0xf) != SD_SWITCH_SDR104_MODE)
+		return (EIO);
+
+	cts = &ccb->cts.proto_specific.mmc;
+	cts->ios.timing = bus_timing_uhs_sdr104;
+	cts->ios.clock = clock;
+	cts->ios_valid = MMC_BT | MMC_CLK;
+	error = sdda_set_host_ios(ccb);
+	if (error != 0)
+		return (error);
+	cts->ios_valid = MMC_SD_TUNE;
+	return (sdda_set_host_ios(ccb));
 }
 
 static inline const char
@@ -1235,6 +1262,7 @@ sdda_start_init(void *context, union ccb *start_ccb)
 	int err;
 	int host_f_max;
 	uint8_t card_type;
+	bool sdr104 = false;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("sdda_start_init\n"));
 	/* periph was held for us when this task was enqueued */
@@ -1335,9 +1363,18 @@ sdda_start_init(void *context, union ccb *start_ccb)
 			mmc_app_decode_scr(rawscr, &softc->scr);
 
 			if ((softc->scr.sda_vsn >= 1) && (softc->csd.ccc & (1<<10))) {
-				mmc_sd_switch(periph, start_ccb, SD_SWITCH_MODE_CHECK,
-					      SD_SWITCH_GROUP1, SD_SWITCH_NOCHANGE, res);
-				if (res[13] & 2) {
+				err = mmc_sd_switch(periph, start_ccb,
+				    SD_SWITCH_MODE_CHECK, SD_SWITCH_GROUP1,
+				    SD_SWITCH_NOCHANGE, res);
+				sdr104 = err == MMC_ERR_NONE &&
+				    (mmcp->card_features & CARD_FEATURE_18V) &&
+				    (host_caps & MMC_CAP_SD_TUNE) &&
+				    (host_caps & MMC_CAP_UHS_SDR104) &&
+				    (host_caps & MMC_CAP_4_BIT_DATA) &&
+				    (softc->scr.bus_widths & SD_SCR_BUS_WIDTH_4) &&
+				    (res[13] & (1 << SD_SWITCH_SDR104_MODE)) &&
+				    host_f_max > SD_HS_MAX;
+				if (err == MMC_ERR_NONE && (res[13] & 2)) {
 					CAM_DEBUG(periph->path, CAM_DEBUG_PERIPH, ("Card supports HS\n"));
 					softc->card_f_max = SD_HS_MAX;
 				}
@@ -1394,6 +1431,21 @@ sdda_start_init(void *context, union ccb *start_ccb)
 	}
 	int f_max;
 finish_hs_tests:
+	if (sdr104) {
+		/* Do not publish a disk after an incomplete mode change. */
+		f_max = min(host_f_max, SD_SDR104_MAX);
+		err = sdda_sdr104(periph, start_ccb, f_max);
+		if (err != 0) {
+			xpt_print(periph->path, "SDR104 setup failed (%d)\n", err);
+			softc->state = SDDA_STATE_INVALID;
+			return;
+		}
+		softc->card_f_max = SD_SDR104_MAX;
+		if (bootverbose)
+			xpt_print(periph->path, "SDR104 selected, requested %d Hz\n",
+			    f_max);
+		goto configured;
+	}
 	f_max = min(host_f_max, softc->card_f_max);
 	CAM_DEBUG(periph->path, CAM_DEBUG_PERIPH, ("Set SD freq to %d MHz (min out of host f=%d MHz and card f=%d MHz)\n", f_max  / 1000000, host_f_max / 1000000, softc->card_f_max / 1000000));
 
@@ -1452,6 +1504,7 @@ finish_hs_tests:
 		   bus_width_str(max_card_bus_width)));
 	sdda_set_bus_width(periph, start_ccb, desired_bus_width);
 
+configured:
 	softc->state = SDDA_STATE_NORMAL;
 
 	cam_periph_unhold(periph);
