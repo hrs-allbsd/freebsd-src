@@ -271,33 +271,48 @@ rk3528_sdhci_set_uhs_timing(device_t dev, struct sdhci_slot *slot)
 }
 
 static int
-rk3528_sdhci_update_ios(device_t dev, device_t child)
+rk3528_sdhci_prepare_clock(struct sdhci_slot *slot, uint32_t requested)
 {
-	struct rk3528_sdhci_softc *sc = device_get_softc(dev);
-	struct sdhci_slot *slot = device_get_ivars(child);
-	uint64_t hz, actual;
+	struct rk3528_sdhci_softc *sc = device_get_softc(slot->bus);
+	uint64_t actual;
+	unsigned hz;
 	int error;
 
-	/* MMC host ownership serializes IOS changes with requests.  Clock
-	 * topology uses a sleepable lock, so never call it under slot->mtx.
-	 */
-	hz = slot->host.ios.clock;
-	if (slot->host.ios.clock != 0 && hz != sc->core_hz) {
-		mtx_lock(&slot->mtx);
-		bus_write_2(sc->fdt.mem_res[slot->num], SDHCI_CLOCK_CONTROL, 0);
-		slot->clock = 0;
-		sc->core_hz = 0;
-		mtx_unlock(&slot->mtx);
-		error = clk_set_freq(sc->clocks[0], hz, 0);
-		if (error != 0)
-			return (error);
-		if (clk_get_freq(sc->clocks[0], &actual) != 0 || actual != hz)
-			return (ERANGE);
-		mtx_lock(&slot->mtx);
-		sc->core_hz = hz;
-		slot->max_clk = hz;
-		mtx_unlock(&slot->mtx);
-	}
+	/* The bus owner or queued CAM CCB excludes concurrent transfers. */
+	hz = rk3528_sdhci_rate(MIN(requested, slot->host.f_max), sc->fast_hz);
+	if (hz > requested)
+		return (ERANGE);
+	if (hz == 0 || hz == sc->core_hz)
+		return (0);
+
+	/* Stop the card clock before changing the sleepable CRU clock. */
+	mtx_lock(&slot->mtx);
+	bus_write_2(sc->fdt.mem_res[slot->num], SDHCI_CLOCK_CONTROL, 0);
+	slot->clock = 0;
+	sc->core_hz = 0;
+	mtx_unlock(&slot->mtx);
+	error = clk_set_freq(sc->clocks[0], hz, 0);
+	if (error != 0)
+		return (error);
+	error = clk_get_freq(sc->clocks[0], &actual);
+	if (error != 0 || actual != hz)
+		return (error != 0 ? error : ERANGE);
+	mtx_lock(&slot->mtx);
+	sc->core_hz = hz;
+	slot->max_clk = hz;
+	mtx_unlock(&slot->mtx);
+	return (0);
+}
+
+static int
+rk3528_sdhci_update_ios(device_t dev, device_t child)
+{
+	struct sdhci_slot *slot = device_get_ivars(child);
+	int error;
+
+	error = rk3528_sdhci_prepare_clock(slot, slot->host.ios.clock);
+	if (error != 0)
+		return (error);
 	return (sdhci_generic_update_ios(dev, child));
 }
 
@@ -546,6 +561,9 @@ rk3528_sdhci_attach(device_t dev)
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO, "status",
 	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 0,
 	    rk3528_sdhci_status, "A", "Cached I/O counters and host state");
+#ifdef MMCCAM
+	slot->prepare_clock = rk3528_sdhci_prepare_clock;
+#endif
 	sdhci_start_slot(slot);
 	return (0);
 fail:
@@ -562,8 +580,16 @@ fail:
 static int
 rk3528_sdhci_detach(device_t dev)
 {
+#ifdef MMCCAM
+	struct rk3528_sdhci_softc *sc = device_get_softc(dev);
+#endif
 	int error;
 
+#ifdef MMCCAM
+	/* The registered CAM SIM still owns the slot and its clock task. */
+	if (sc->fdt.slots[0].sim != NULL)
+		return (EBUSY);
+#endif
 	if ((error = bus_generic_detach(dev)) != 0)
 		return (error);
 	rk3528_sdhci_release(dev);

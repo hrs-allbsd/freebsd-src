@@ -125,6 +125,7 @@ static int sdhci_cam_get_possible_host_clock(const struct sdhci_slot *slot,
 static void sdhci_cam_poll(struct cam_sim *sim);
 static int sdhci_cam_request(struct sdhci_slot *slot, union ccb *ccb);
 static int sdhci_cam_settran_settings(struct sdhci_slot *slot, union ccb *ccb);
+static void sdhci_cam_clock_task(void *, int);
 static int sdhci_cam_update_ios(struct sdhci_slot *slot);
 #endif
 
@@ -1135,6 +1136,9 @@ no_tuning:
 	    "timeout", CTLFLAG_RWTUN, &slot->timeout, 0,
 	    "Maximum timeout for SDHCI transfers (in secs)");
 	TASK_INIT(&slot->card_task, 0, sdhci_card_task, slot);
+#ifdef MMCCAM
+	TASK_INIT(&slot->clock_task, 0, sdhci_cam_clock_task, slot);
+#endif
 	TIMEOUT_TASK_INIT(taskqueue_bus, &slot->card_delayed_task, 0,
 		sdhci_card_task, slot);
 	callout_init(&slot->card_poll_callout, 1);
@@ -1193,6 +1197,9 @@ sdhci_cleanup_slot(struct sdhci_slot *slot)
 	callout_drain(&slot->card_poll_callout);
 	callout_drain(&slot->retune_callout);
 	taskqueue_drain(taskqueue_bus, &slot->card_task);
+#ifdef MMCCAM
+	taskqueue_drain(taskqueue_thread, &slot->clock_task);
+#endif
 	taskqueue_drain_timeout(taskqueue_bus, &slot->card_delayed_task);
 
 	SDHCI_LOCK(slot);
@@ -2657,6 +2664,35 @@ fail:
 		cam_simq_free(slot->devq);
 }
 
+/* The queued CCB holds the SIM's only opening across the clock change. */
+static void
+sdhci_cam_clock_task(void *arg, int pending)
+{
+	struct sdhci_slot *slot = arg;
+	union ccb *ccb;
+	int error;
+
+	mtx_lock(&slot->sim_mtx);
+	ccb = slot->clock_ccb;
+	mtx_unlock(&slot->sim_mtx);
+	error = slot->prepare_clock(slot, ccb->cts.proto_specific.mmc.ios.clock);
+	mtx_lock(&slot->sim_mtx);
+	if (error == 0)
+		error = sdhci_cam_settran_settings(slot, ccb);
+	if (error != 0) {
+		SDHCI_LOCK(slot);
+		sdhci_set_clock(slot, 0);
+		slot->host.ios.clock = 0;
+		SDHCI_UNLOCK(slot);
+		slot_printf(slot, "Cannot set clock to %u Hz (error %d)\n",
+		    ccb->cts.proto_specific.mmc.ios.clock, error);
+	}
+	slot->clock_ccb = NULL;
+	ccb->ccb_h.status = error == 0 ? CAM_REQ_CMP : CAM_REQ_CMP_ERR;
+	mtx_unlock(&slot->sim_mtx);
+	xpt_done(ccb);
+}
+
 void
 sdhci_cam_action(struct cam_sim *sim, union ccb *ccb)
 {
@@ -2715,8 +2751,29 @@ sdhci_cam_action(struct cam_sim *sim, union ccb *ccb)
 	case XPT_SET_TRAN_SETTINGS:
 		if (sdhci_debug > 1)
 			slot_printf(slot, "Got XPT_SET_TRAN_SETTINGS\n");
-		sdhci_cam_settran_settings(slot, ccb);
-		ccb->ccb_h.status = CAM_REQ_CMP;
+		if (slot->clock_ccb != NULL) {
+			ccb->ccb_h.status = CAM_BUSY;
+			break;
+		}
+		if (slot->prepare_clock != NULL &&
+		    (ccb->cts.proto_specific.mmc.ios_valid & MMC_CLK) != 0 &&
+		    ccb->cts.proto_specific.mmc.ios.clock != 0) {
+			/* Immediate CCBs cannot outlive this call. */
+			if (ccb->ccb_h.func_code != XPT_MMC_SET_TRAN_SETTINGS) {
+				ccb->ccb_h.status = CAM_FUNC_NOTAVAIL;
+				break;
+			}
+			slot->clock_ccb = ccb;
+			ccb->ccb_h.status = CAM_REQ_INPROG;
+			if (taskqueue_enqueue(taskqueue_thread,
+			    &slot->clock_task) == 0)
+				return;
+			slot->clock_ccb = NULL;
+			ccb->ccb_h.status = CAM_RESRC_UNAVAIL;
+			break;
+		}
+		ccb->ccb_h.status = sdhci_cam_settran_settings(slot, ccb) == 0 ?
+		    CAM_REQ_CMP : CAM_REQ_CMP_ERR;
 		break;
 	case XPT_RESET_BUS:
 		if (sdhci_debug > 1)
@@ -2850,6 +2907,11 @@ sdhci_cam_update_ios(struct sdhci_slot *slot)
 	}
 	/* Configure the bus. */
 	sdhci_set_clock(slot, ios->clock);
+	if (slot->clock_ccb != NULL &&
+	    (RD2(slot, SDHCI_CLOCK_CONTROL) & SDHCI_CLOCK_CARD_EN) == 0) {
+		SDHCI_UNLOCK(slot);
+		return (ETIMEDOUT);
+	}
 	sdhci_set_power(slot, (ios->power_mode == power_off) ? 0 : ios->vdd);
 	if (ios->bus_width == bus_width_8) {
 		slot->hostctrl |= SDHCI_CTRL_8BITBUS;

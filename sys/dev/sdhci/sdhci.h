@@ -416,6 +416,10 @@ struct sdhci_slot {
 	struct cam_devq	*devq;
 	struct cam_sim	*sim;
 	struct mtx	sim_mtx;
+	/* Optional sleepable input clock change for queued MMC settings. */
+	int		(*prepare_clock)(struct sdhci_slot *, uint32_t);
+	struct task	clock_task;
+	union ccb	*clock_ccb;	/* Protected by sim_mtx */
 	u_char		card_present;	/* XXX Maybe derive this from elsewhere? */
 #endif
 };

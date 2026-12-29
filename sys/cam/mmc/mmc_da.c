@@ -1519,7 +1519,12 @@ finish_hs_tests:
 	/* Set frequency on the controller */
 	cts->ios.clock = f_max;
 	cts->ios_valid = MMC_CLK;
-	sdda_set_host_ios(start_ccb);
+	err = sdda_set_host_ios(start_ccb);
+	if (err != 0) {
+		xpt_print(periph->path, "Cannot set clock (error %d)\n", err);
+		softc->state = SDDA_STATE_INVALID;
+		return;
+	}
 
 	/* Set bus width */
 	enum mmc_bus_width desired_bus_width = bus_width_1;
