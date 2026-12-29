@@ -1037,16 +1037,25 @@ mmc_sd_switch(struct cam_periph *periph, union ccb *ccb,
  * Send the host settings of the ccb (ios, with ios_valid telling which ones
  * to change) to the controller.
  */
-static void
+static int
 sdda_set_host_ios(union ccb *ccb)
 {
+	int error;
 
 	/* Clock and regulator changes may sleep.  Wait before reusing the CCB. */
 	ccb->ccb_h.func_code = XPT_MMC_SET_TRAN_SETTINGS;
 	ccb->ccb_h.flags = CAM_DIR_NONE;
 	ccb->ccb_h.retry_count = 0;
 	ccb->ccb_h.timeout = 100;
-	cam_periph_runccb(ccb, sddaerror, CAM_FLAG_NONE, 0, NULL);
+	error = cam_periph_runccb(ccb, sddaerror, CAM_FLAG_NONE, 0, NULL);
+	switch (ccb->ccb_h.status & CAM_STATUS_MASK) {
+	case CAM_FUNC_NOTAVAIL:
+		return (EOPNOTSUPP);
+	case CAM_CMD_TIMEOUT:
+		return (ETIMEDOUT);
+	default:
+		return (error);
+	}
 }
 
 static int
@@ -1396,29 +1405,19 @@ finish_hs_tests:
 			f_max = 25000000;
 		}
 	}
-	/* If possible, set lower-level signaling */
-	enum mmc_bus_timing timing;
-	/* FIXME: MMCCAM supports max. bus_timing_mmc_ddr52 at the moment. */
-	for (timing = bus_timing_mmc_ddr52; timing > bus_timing_normal; timing--) {
-		if (isset(&softc->vccq_120, timing)) {
-			/* Set VCCQ = 1.2V */
-			cts->ios.vccq = vccq_120;
-			cts->ios_valid = MMC_VCCQ;
-			sdda_set_host_ios(start_ccb);
-			break;
-		} else if (isset(&softc->vccq_180, timing)) {
-			/* Set VCCQ = 1.8V */
-			cts->ios.vccq = vccq_180;
-			cts->ios_valid = MMC_VCCQ;
-			sdda_set_host_ios(start_ccb);
-			break;
-		} else {
-			/* Set VCCQ = 3.3V */
-			cts->ios.vccq = vccq_330;
-			cts->ios_valid = MMC_VCCQ;
-			sdda_set_host_ios(start_ccb);
-			break;
-		}
+	/* Select signalling for the fastest supported MMC timing. */
+	if (isset(&softc->vccq_120, bus_timing_mmc_ddr52))
+		cts->ios.vccq = vccq_120;
+	else if (isset(&softc->vccq_180, bus_timing_mmc_ddr52))
+		cts->ios.vccq = vccq_180;
+	else
+		cts->ios.vccq = vccq_330;
+	cts->ios_valid = MMC_VCCQ;
+	err = sdda_set_host_ios(start_ccb);
+	if (err != 0) {
+		xpt_print(periph->path, "Cannot set VCCQ (error %d)\n", err);
+		softc->state = SDDA_STATE_INVALID;
+		return;
 	}
 
 	/* Set frequency on the controller */

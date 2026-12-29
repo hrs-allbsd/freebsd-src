@@ -47,6 +47,24 @@ mmc_cam_default_poll(struct cam_sim *sim)
 	MMC_SIM_CAM_POLL(mmc_sim->dev);
 }
 
+static cam_status
+mmc_settings_status(int error)
+{
+
+	switch (error) {
+	case 0:
+		return (CAM_REQ_CMP);
+	case EINVAL:
+		return (CAM_REQ_INVALID);
+	case EOPNOTSUPP:
+		return (CAM_FUNC_NOTAVAIL);
+	case ETIMEDOUT:
+		return (CAM_CMD_TIMEOUT);
+	default:
+		return (CAM_REQ_CMP_ERR);
+	}
+}
+
 static void
 mmc_sim_task(void *arg, int pending)
 {
@@ -75,7 +93,7 @@ mmc_sim_task(void *arg, int pending)
 		panic("Unsupported ccb func %x\n", ccb->ccb_h.func_code);
 	}
 
-	ccb->ccb_h.status = rv == 0 ? CAM_REQ_CMP : CAM_REQ_INVALID;
+	ccb->ccb_h.status = mmc_settings_status(rv);
 	/* A completion can immediately submit the next CCB. */
 	mtx_lock(&mmc_sim->mtx);
 	mmc_sim->ccb = NULL;
@@ -142,10 +160,7 @@ mmc_cam_sim_default_action(struct cam_sim *sim, union ccb *ccb)
 		struct ccb_trans_settings *cts = &ccb->cts;
 
 		rv = MMC_SIM_SET_TRAN_SETTINGS(mmc_sim->dev, &cts->proto_specific.mmc);
-		if (rv != 0)
-			ccb->ccb_h.status = CAM_REQ_INVALID;
-		else
-			ccb->ccb_h.status = CAM_REQ_CMP;
+		ccb->ccb_h.status = mmc_settings_status(rv);
 		break;
 	}
 	case XPT_MMC_SET_TRAN_SETTINGS:

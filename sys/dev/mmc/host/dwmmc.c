@@ -1195,7 +1195,7 @@ dwmmc_update_ios(device_t brdev, device_t reqdev)
 
 	if (ret != 0)
 		return (ret);
-	return (dwmmc_setup_bus(sc, ios->clock));
+	return (dwmmc_setup_bus(sc, ios->clock) == 0 ? 0 : ETIMEDOUT);
 }
 
 /* The callout runs with sc_mtx held. */
@@ -1972,14 +1972,6 @@ dwmmc_write_ivar(device_t bus, device_t child, int which, uintptr_t value)
 }
 
 #ifdef MMCCAM
-/* Note: this function likely belongs to the specific driver impl */
-static int
-dwmmc_switch_vccq(device_t dev, device_t child)
-{
-	device_printf(dev, "This is a default impl of switch_vccq() that always fails\n");
-	return EINVAL;
-}
-
 static int
 dwmmc_get_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 {
@@ -2001,7 +1993,7 @@ static int
 dwmmc_set_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 {
 	struct dwmmc_softc *sc;
-	struct mmc_ios *ios;
+	struct mmc_ios *ios, saved;
 	struct mmc_ios *new_ios;
 	int res;
 
@@ -2010,6 +2002,22 @@ dwmmc_set_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 
 	new_ios = &cts->ios;
 
+	/*
+	 * MMCCAM cannot change the signalling voltage yet.  Accept the
+	 * default only if the controller is already in 3.3 V mode.
+	 * Validate before changing any other fields in a combined request.
+	 */
+	if (cts->ios_valid & MMC_VCCQ) {
+		if (new_ios->vccq != vccq_330 ||
+		    (READ4(sc, SDMMC_UHS_REG) & SDMMC_UHS_REG_18V) != 0)
+			return (EOPNOTSUPP);
+		if (cts->ios_valid == MMC_VCCQ) {
+			ios->vccq = vccq_330;
+			return (0);
+		}
+	}
+
+	saved = *ios;
 	/* Update only requested fields */
 	if (cts->ios_valid & MMC_CLK) {
 		ios->clock = new_ios->clock;
@@ -2046,15 +2054,13 @@ dwmmc_set_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 		if (bootverbose)
 			device_printf(sc->dev, "Bus mode => %d\n", ios->bus_mode);
 	}
-	if (cts->ios_valid & MMC_VCCQ) {
-		ios->vccq = new_ios->vccq;
-		if (bootverbose)
-			device_printf(sc->dev, "VCCQ => %d\n", ios->vccq);
-		res = dwmmc_switch_vccq(sc->dev, NULL);
-		device_printf(sc->dev, "VCCQ switch result: %d\n", res);
-	}
 
-	return (dwmmc_update_ios(sc->dev, NULL));
+	res = dwmmc_update_ios(sc->dev, NULL);
+	if (res != 0)
+		*ios = saved;
+	else if (cts->ios_valid & MMC_VCCQ)
+		ios->vccq = new_ios->vccq;
+	return (res);
 }
 
 static int
