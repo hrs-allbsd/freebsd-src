@@ -217,6 +217,9 @@ static struct periph_driver sddadriver =
 
 PERIPHDRIVER_DECLARE(sdda, sddadriver);
 
+/* Initialization waits for MMC settings applied on taskqueue_thread. */
+static TASKQUEUE_DEFINE_THREAD(sdda);
+
 static MALLOC_DEFINE(M_SDDA, "sd_da", "sd_da buffers");
 
 static const int exp[8] = {
@@ -783,7 +786,7 @@ sddaregister(struct cam_periph *periph, void *arg)
 
 	xpt_schedule(periph, CAM_PRIORITY_XPT);
 	TASK_INIT(&softc->start_init_task, 0, sdda_start_init_task, periph);
-	taskqueue_enqueue(taskqueue_thread, &softc->start_init_task);
+	taskqueue_enqueue(taskqueue_sdda, &softc->start_init_task);
 
 	return (CAM_REQ_CMP);
 }
@@ -1038,12 +1041,12 @@ static void
 sdda_set_host_ios(union ccb *ccb)
 {
 
-	ccb->ccb_h.func_code = XPT_SET_TRAN_SETTINGS;
+	/* Clock and regulator changes may sleep.  Wait before reusing the CCB. */
+	ccb->ccb_h.func_code = XPT_MMC_SET_TRAN_SETTINGS;
 	ccb->ccb_h.flags = CAM_DIR_NONE;
 	ccb->ccb_h.retry_count = 0;
 	ccb->ccb_h.timeout = 100;
-	ccb->ccb_h.cbfcnp = NULL;
-	xpt_action(ccb);
+	cam_periph_runccb(ccb, sddaerror, CAM_FLAG_NONE, 0, NULL);
 }
 
 static int
