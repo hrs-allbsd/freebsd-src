@@ -174,10 +174,9 @@ typedef struct {
 	probe_action	action;
 	int             restart;
 	uint32_t	host_ocr;
+	uint32_t	host_caps;
 	uint32_t	flags;
 #define PROBE_FLAG_ACMD_SENT	0x1 /* CMD55 is sent, card expects ACMD */
-#define PROBE_FLAG_HOST_CAN_DO_18V   0x2 /* Host can do 1.8V signaling */
-	uint8_t         acmd41_count; /* how many times ACMD41 has been issued */
 	struct cam_periph *periph;
 } mmcprobe_softc;
 
@@ -530,7 +529,6 @@ mmcprobe_register(struct cam_periph *periph, void *arg)
 	}
 
 	softc->flags = 0;
-	softc->acmd41_count = 0;
 	periph->softc = softc;
 	softc->periph = periph;
 	softc->action = PROBE_INVALID;
@@ -628,11 +626,9 @@ mmcprobe_start(struct cam_periph *periph, union ccb *start_ccb)
 
 	case PROBE_RESET_BUS:
 	{
-		uint32_t host_caps = cts->host_caps;
-		if (host_caps & MMC_CAP_SIGNALING_180)
-			softc->flags |= PROBE_FLAG_HOST_CAN_DO_18V;
 		uint32_t hv = mmc_highest_voltage(softc->host_ocr);
-		CAM_DEBUG(start_ccb->ccb_h.path, CAM_DEBUG_PROBE, ("resetting the bus\n"));
+		CAM_DEBUG(start_ccb->ccb_h.path, CAM_DEBUG_PROBE,
+		    ("resetting the bus (host caps=%#x)\n", softc->host_caps));
 		init_standard_ccb(start_ccb, XPT_MMC_SET_TRAN_SETTINGS);
 		cts->ios.vdd = hv;
 		cts->ios.bus_mode = opendrain;
@@ -725,13 +721,13 @@ mmcprobe_start(struct cam_periph *periph, union ccb *start_ccb)
 			/*
 			 * We set CCS bit because we do support SDHC cards.
 			 * XXX: Don't set CCS if no response to CMD8.
+			 *
+			 * MMCCAM cannot issue CMD11 and complete the voltage
+			 * switch yet.  Keep S18R clear even in a cached OCR.
 			 */
-			uint32_t cmd_arg = MMC_OCR_CCS | mmcp->card_ocr; /* CCS + ocr */
-			if (softc->acmd41_count < 10 && mmcp->card_ocr != 0 )
-				cmd_arg |= MMC_OCR_S18R;
-			mmcio->cmd.arg = cmd_arg;
+			mmcio->cmd.arg = MMC_OCR_CCS |
+			    (mmcp->card_ocr & ~MMC_OCR_S18R);
 			mmcio->cmd.flags = MMC_RSP_R3 | MMC_CMD_BCR;
-			softc->acmd41_count++;
 		} else {
 			mmcio->cmd.opcode = MMC_APP_CMD; /* CMD 55 */
 			mmcio->cmd.arg = 0; /* rca << 16 */
@@ -834,7 +830,9 @@ mmcprobe_done(struct cam_periph *periph, union ccb *done_ccb)
 	{
 		struct ccb_trans_settings_mmc *cts;
 		cts = &done_ccb->cts.proto_specific.mmc;
+		/* The next probe action may use a different CCB. */
 		softc->host_ocr = cts->host_ocr;
+		softc->host_caps = cts->host_caps;
 		CAM_DEBUG(done_ccb->ccb_h.path, CAM_DEBUG_PROBE, ("done with PROBE_GET_HOST_OCR (Got OCR=%x\n", softc->host_ocr));
 		PROBE_SET_ACTION(softc, PROBE_RESET_BUS);
 		break;
@@ -1039,25 +1037,6 @@ mmcprobe_done(struct cam_periph *periph, union ccb *done_ccb)
 				CAM_DEBUG(done_ccb->ccb_h.path, CAM_DEBUG_PROBE,
 				    ("Card is SDHC\n"));
 				mmcp->card_features |= CARD_FEATURE_SDHC;
-			}
-
-			/* Whether the card supports 1.8V signaling */
-			if (mmcio->cmd.resp[0] & MMC_OCR_S18A) {
-				CAM_DEBUG(done_ccb->ccb_h.path, CAM_DEBUG_PROBE,
-					  ("Card supports 1.8V signaling\n"));
-				mmcp->card_features |= CARD_FEATURE_18V;
-				if (softc->flags & PROBE_FLAG_HOST_CAN_DO_18V) {
-					CAM_DEBUG(done_ccb->ccb_h.path, CAM_DEBUG_PROBE,
-						  ("Host supports 1.8V signaling. Switch voltage!\n"));
-					done_ccb->ccb_h.func_code = XPT_SET_TRAN_SETTINGS;
-					done_ccb->ccb_h.flags = CAM_DIR_NONE;
-					done_ccb->ccb_h.retry_count = 0;
-					done_ccb->ccb_h.timeout = 100;
-					done_ccb->ccb_h.cbfcnp = NULL;
-					done_ccb->cts.proto_specific.mmc.ios.vccq = vccq_180;
-					done_ccb->cts.proto_specific.mmc.ios_valid = MMC_VCCQ;
-					xpt_action(done_ccb);
-				}
 			}
 		} else {
 			CAM_DEBUG(done_ccb->ccb_h.path, CAM_DEBUG_PROBE,
