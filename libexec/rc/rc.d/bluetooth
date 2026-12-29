@@ -344,7 +344,7 @@ bluetooth_stop()
 # Explicit SDIO recovery for a UART H4 transport with no active Wi-Fi driver.
 bluetooth_reselect()
 (
-	local dev bus tty baud lock pid i
+	local dev bus tty baud lock pid i managed
 
 	if [ "$#" -ne 4 ]; then
 		warn "Usage: service bluetooth reselect bth4N bus tty baud"
@@ -363,17 +363,34 @@ bluetooth_reselect()
 	case "$baud" in ''|0|*[!0-9]*) return 1 ;; esac
 	sysctl -n hw.sdiob.aic8800_bt_reselect >/dev/null || return 1
 
+	# Only the configured transport owns the bth4 service pidfile.
+	managed=no
+	if (load_rc_config bth4 && checkyesno bth4_enable &&
+	    [ "$bth4_node" = "$dev" ]); then
+		managed=yes
+	fi
+
 	lock=/var/run/bluetooth-reselect.$dev
 	mkdir -m 700 "$lock" || return 1
 	trap 'rmdir "$lock"' EXIT
 	trap 'exit 1' HUP INT TERM
-	bluetooth_stop "$dev" || return 1
+	if [ "$managed" = yes ] && service bth4 status >/dev/null 2>&1; then
+		service bth4 stop || return 1
+	else
+		bluetooth_stop "$dev" || return 1
+	fi
 	if ngctl show "$dev:" >/dev/null 2>&1; then
 		ngctl shutdown "$dev:" || return 1
 	fi
 	sysctl "hw.sdiob.aic8800_bt_reselect=$bus" || return 1
 	# Delay the first HCI Reset after reloading firmware.
 	sleep 0.01 || return 1
+
+	# Let the service resolve the UART and manage the child lifetime.
+	if [ "$managed" = yes ]; then
+		service bth4 start
+		return $?
+	fi
 
 	/usr/sbin/bth4 "$dev" "$tty" "$baud" </dev/null >/dev/null 2>&1 &
 	pid=$!
