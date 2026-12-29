@@ -1169,29 +1169,73 @@ sdda_set_bus_width(struct cam_periph *periph, union ccb *ccb, int width)
 }
 
 static int
-sdda_sdr104(struct cam_periph *periph, union ccb *ccb, uint32_t clock)
+sdda_sd_mode(struct cam_periph *periph, union ccb *ccb, uint8_t function,
+    enum mmc_bus_timing timing, uint32_t clock)
 {
 	struct ccb_trans_settings_mmc *cts;
 	uint8_t res[64];
 	int error;
 
-	error = sdda_set_bus_width(periph, ccb, bus_width_4);
-	if (error != 0)
-		return (error);
 	error = mmc_sd_switch(periph, ccb, SD_SWITCH_MODE_SET,
-	    SD_SWITCH_GROUP1, SD_SWITCH_SDR104_MODE, res);
-	if (error != MMC_ERR_NONE || (res[16] & 0xf) != SD_SWITCH_SDR104_MODE)
+	    SD_SWITCH_GROUP1, function, res);
+	if (error != MMC_ERR_NONE || (res[16] & 0xf) != function)
 		return (EIO);
 
 	cts = &ccb->cts.proto_specific.mmc;
-	cts->ios.timing = bus_timing_uhs_sdr104;
+	cts->ios.timing = timing;
 	cts->ios.clock = clock;
 	cts->ios_valid = MMC_BT | MMC_CLK;
-	error = sdda_set_host_ios(ccb);
+	return (sdda_set_host_ios(ccb));
+}
+
+static int
+sdda_sdr104(struct cam_periph *periph, union ccb *ccb, uint32_t clock,
+    bool sdr25)
+{
+	struct sdda_softc *softc = periph->softc;
+	struct ccb_trans_settings_mmc *cts = &ccb->cts.proto_specific.mmc;
+	int error;
+
+	error = sdda_set_bus_width(periph, ccb, bus_width_4);
+	if (error != 0)
+		return (error);
+	error = sdda_sd_mode(periph, ccb, SD_SWITCH_SDR104_MODE,
+	    bus_timing_uhs_sdr104, clock);
 	if (error != 0)
 		return (error);
 	cts->ios_valid = MMC_SD_TUNE;
-	return (sdda_set_host_ios(ccb));
+	error = sdda_set_host_ios(ccb);
+	if (error == 0) {
+		softc->card_f_max = SD_SDR104_MAX;
+		if (bootverbose)
+			xpt_print(periph->path, "SDR104 selected, requested %u Hz\n",
+			    clock);
+		return (0);
+	}
+	if (error != EIO && error != ETIMEDOUT)
+		return (error);
+
+	/*
+	 * The card is still in SDR104.  Slow down before sending CMD6
+	 * without a tuned sampling point.  Keep 1.8 V and four data lines.
+	 */
+	xpt_print(periph->path, "SDR104 tuning failed (%d), trying %s\n",
+	    error, sdr25 ? "SDR25" : "SDR12");
+	cts->ios.clock = SD_SDR12_MAX;
+	cts->ios_valid = MMC_CLK;
+	error = sdda_set_host_ios(ccb);
+	if (error != 0)
+		return (error);
+	clock = sdr25 ? SD_SDR25_MAX : SD_SDR12_MAX;
+	error = sdda_sd_mode(periph, ccb,
+	    sdr25 ? SD_SWITCH_HS_MODE : SD_SWITCH_NORMAL_MODE,
+	    sdr25 ? bus_timing_uhs_sdr25 : bus_timing_uhs_sdr12, clock);
+	if (error == 0) {
+		softc->card_f_max = clock;
+		xpt_print(periph->path, "%s selected, requested %u Hz\n",
+		    sdr25 ? "SDR25" : "SDR12", clock);
+	}
+	return (error);
 }
 
 static inline const char
@@ -1262,7 +1306,7 @@ sdda_start_init(void *context, union ccb *start_ccb)
 	int err;
 	int host_f_max;
 	uint8_t card_type;
-	bool sdr104 = false;
+	bool sdr104 = false, sdr25 = false;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("sdda_start_init\n"));
 	/* periph was held for us when this task was enqueued */
@@ -1366,6 +1410,8 @@ sdda_start_init(void *context, union ccb *start_ccb)
 				err = mmc_sd_switch(periph, start_ccb,
 				    SD_SWITCH_MODE_CHECK, SD_SWITCH_GROUP1,
 				    SD_SWITCH_NOCHANGE, res);
+				sdr25 = err == MMC_ERR_NONE &&
+				    (res[13] & (1 << SD_SWITCH_HS_MODE)) != 0;
 				sdr104 = err == MMC_ERR_NONE &&
 				    (mmcp->card_features & CARD_FEATURE_18V) &&
 				    (host_caps & MMC_CAP_SD_TUNE) &&
@@ -1434,16 +1480,12 @@ finish_hs_tests:
 	if (sdr104) {
 		/* Do not publish a disk after an incomplete mode change. */
 		f_max = min(host_f_max, SD_SDR104_MAX);
-		err = sdda_sdr104(periph, start_ccb, f_max);
+		err = sdda_sdr104(periph, start_ccb, f_max, sdr25);
 		if (err != 0) {
 			xpt_print(periph->path, "SDR104 setup failed (%d)\n", err);
 			softc->state = SDDA_STATE_INVALID;
 			return;
 		}
-		softc->card_f_max = SD_SDR104_MAX;
-		if (bootverbose)
-			xpt_print(periph->path, "SDR104 selected, requested %d Hz\n",
-			    f_max);
 		goto configured;
 	}
 	f_max = min(host_f_max, softc->card_f_max);

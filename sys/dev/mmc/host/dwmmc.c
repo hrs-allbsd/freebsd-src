@@ -2082,7 +2082,26 @@ dwmmc_set_tran_settings(device_t dev, struct ccb_trans_settings_mmc *cts)
 		    ios->bus_width != bus_width_4 || ios->vccq != vccq_180 ||
 		    ios->clock == 0 || ios->power_mode != power_on)
 			return (EINVAL);
-		return (sc->tune(sc));
+		res = sc->tune(sc);
+		if (res != EIO && res != ETIMEDOUT)
+			return (res);
+
+		/*
+		 * A failed CMD19 may leave the data path busy.  Quiesce it
+		 * before the next clock update waits for previous data.
+		 */
+		DWMMC_LOCK(sc);
+		if (sc->curcmd != NULL || sc->dma_active || sc->dma_fault ||
+		    dwmmc_ctrl_reset(sc, SDMMC_CTRL_RESET |
+		    SDMMC_CTRL_FIFO_RESET) != 0)
+			res = EINVAL;
+		else
+			WRITE4(sc, SDMMC_RINTSTS, DWMMC_ERR_FLAGS |
+			    SDMMC_INTMASK_HTO | SDMMC_INTMASK_FRUN |
+			    SDMMC_INTMASK_DTO | SDMMC_INTMASK_CMD_DONE |
+			    SDMMC_INTMASK_RXDR);
+		DWMMC_UNLOCK(sc);
+		return (res);
 	}
 	if ((cts->ios_valid & MMC_SD_CMD11) != 0) {
 		if (cts->ios_valid != MMC_SD_CMD11)

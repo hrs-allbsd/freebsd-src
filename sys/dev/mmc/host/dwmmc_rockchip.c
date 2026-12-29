@@ -150,7 +150,7 @@ rk3528_sd_tuning_probe(struct dwmmc_softc *sc, uint64_t rate, unsigned phase)
 }
 
 static int
-rk3528_sd_tune(struct dwmmc_softc *sc)
+rk3528_sd_scan(struct dwmmc_softc *sc)
 {
 	bool good[RK3528_PHASE_POINTS];
 	unsigned best, length, run, phase;
@@ -189,6 +189,25 @@ rk3528_sd_tune(struct dwmmc_softc *sc)
 		device_printf(sc->dev, "CMD19 sample phase %u, %u passing points\n",
 		    phase, length);
 	return (0);
+}
+
+static int
+rk3528_sd_tune(struct dwmmc_softc *sc)
+{
+	const uint32_t mask = 0x7ffu << 1;
+	uint32_t saved;
+	int error;
+
+	/* A failed sweep must not leave the last tap selected for CMD6. */
+	saved = SYSCON_READ_4(sc->tuning_grf, RK3528_SDMMC_SAMPLE) & mask;
+	error = rk3528_sd_scan(sc);
+	if (error == 0)
+		return (0);
+	if (SYSCON_WRITE_4(sc->tuning_grf, RK3528_SDMMC_SAMPLE,
+	    (mask << 16) | saved) != 0 ||
+	    (SYSCON_READ_4(sc->tuning_grf, RK3528_SDMMC_SAMPLE) & mask) != saved)
+		return (EINVAL);
+	return (error);
 }
 
 static int
