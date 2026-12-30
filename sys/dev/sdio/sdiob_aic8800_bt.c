@@ -454,6 +454,7 @@ aic_bt_program(struct sdiob_softc *sc, const struct firmware **fw,
 		{ 0xf2, 0x7f }, { 0xf0, 0x40 },
 		{ 0xf8, 0 }, { 0xf1, 0 },
 	};
+	sbintime_t deadline;
 	uint8_t saved[nitems(setup)], enable, value;
 	unsigned changed = 0;
 	unsigned block_size = sc->cardinfo.f[AIC_FN].cur_blksize;
@@ -520,6 +521,26 @@ aic_bt_program(struct sdiob_softc *sc, const struct firmware **fw,
 	error = aic_rw_direct(sc, AIC_FN, 0x00, true, &value);
 	if (error != 0)
 		goto restore_enable;
+
+	*stage = "initial credit settle";
+	if ((sc->periph->flags & CAM_PERIPH_INVALID) != 0) {
+		error = ENXIO;
+		goto restore_enable;
+	}
+	/*
+	 * Reading the first transmit credit immediately after mailbox
+	 * setup can cause a CMD52 timeout or response CRC error.
+	 * Drop the CAM path lock while waiting for the mailbox to settle.
+	 */
+	deadline = sbinuptime() + 5 * SBT_1MS;
+	do {
+		msleep_sbt(sc, xpt_path_mtx(sc->periph->path), 0,
+		    "aiccredit", deadline, 0, C_ABSOLUTE);
+		if ((sc->periph->flags & CAM_PERIPH_INVALID) != 0) {
+			error = ENXIO;
+			goto restore_enable;
+		}
+	} while (sbinuptime() < deadline);
 
 	error = aic_command(sc, AIC_MEM_READ, AIC_ID_ADDR, NULL, 0, &id, stage);
 	if (error != 0)
