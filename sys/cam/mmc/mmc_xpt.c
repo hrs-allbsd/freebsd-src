@@ -789,10 +789,10 @@ mmcprobe_start(struct cam_periph *periph, union ccb *start_ccb)
 		init_standard_ccb(start_ccb, XPT_SET_TRAN_SETTINGS);
 		cts->ios.bus_mode = pushpull;
 		cts->ios_valid = MMC_BM;
+		/* XPT_SET_TRAN_SETTINGS is synchronous. */
 		xpt_action(start_ccb);
+		xpt_release_ccb(start_ccb);
 		return;
-		/* NOTREACHED */
-		break;
 	case PROBE_INVALID:
 		break;
 	default:
