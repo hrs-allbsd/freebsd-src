@@ -1358,10 +1358,7 @@ sdiobregister(struct cam_periph *periph, void *arg)
 	error = taskqueue_enqueue(taskqueue_sdiob, &sc->discover_task);
 
 	cam_periph_lock(periph);
-	/* We will continue to hold a refcount for discover_task. */
-	/* cam_periph_unhold(periph); */
-
-	xpt_schedule(periph, CAM_PRIORITY_XPT);
+	/* Discovery uses its own CCB and needs no scheduled start. */
 
 	return (CAM_REQ_CMP);
 }
@@ -1378,10 +1375,14 @@ sdioboninvalidate(struct cam_periph *periph)
 static void
 sdiobcleanup(struct cam_periph *periph)
 {
+	struct sdiob_softc *sc = periph->softc;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("%s:\n", __func__));
 
-	return;
+	if (sc->ccb != NULL)
+		xpt_free_ccb(sc->ccb);
+	periph->softc = NULL;
+	free(sc, M_DEVBUF);
 }
 
 static void
@@ -1390,7 +1391,7 @@ sdiobstart(struct cam_periph *periph, union ccb *ccb)
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("%s: ccb %p\n", __func__, ccb));
 
-	return;
+	xpt_release_ccb(ccb);
 }
 
 static void
