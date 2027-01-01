@@ -917,7 +917,8 @@ sdio_newbus_sim_add(struct sdiob_softc *sc)
 {
 	device_t pdev;
 	devclass_t bus_devclass;
-	int error;
+	driver_t **drivers;
+	int count, error, i;
 
 	/* Add ourselves to our parent (SIM) device. */
 
@@ -945,17 +946,27 @@ sdio_newbus_sim_add(struct sdiob_softc *sc)
 	}
 
 	bus_topo_lock();
-	error = devclass_add_driver(bus_devclass, &sdiob_driver,
-	    BUS_PASS_DEFAULT, NULL);
+	/* Registration may synchronously attach and set NB_STATE_READY. */
+	sc->nb_state = NB_STATE_SIM_ADDED;
+	/* The driver outlives individual cards on the same SIM class. */
+	error = devclass_get_drivers(bus_devclass, &drivers, &count);
+	if (error == 0) {
+		for (i = 0; i < count; i++)
+			if (drivers[i] == &sdiob_driver)
+				break;
+		free(drivers, M_TEMP);
+		if (i == count)
+			error = devclass_add_driver(bus_devclass, &sdiob_driver,
+			    BUS_PASS_DEFAULT, NULL);
+		else
+			error = device_probe_and_attach(sc->dev);
+	}
 	bus_topo_unlock();
 	if (error != 0) {
-		printf("%s: Failed to add driver to devclass: %d.\n",
+		printf("%s: Failed to register or attach SDIO bridge: %d.\n",
 		    __func__, error);
 		return (error);
 	}
-
-	/* Done. */
-	sc->nb_state = NB_STATE_SIM_ADDED;
 
 	return (0);
 }
