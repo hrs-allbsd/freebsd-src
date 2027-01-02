@@ -17,6 +17,7 @@ struct sdiob_softc {
 #define	SDIO_STATE_DEAD			0x0001
 #define	SDIO_STATE_INITIALIZING		0x0002
 #define	SDIO_STATE_READY		0x0004
+#define	SDIO_STATE_RELOAD_FAILED	0x0008
 	uint32_t			nb_state;
 #define	NB_STATE_DEAD			0x0001
 #define	NB_STATE_SIM_ADDED		0x0002

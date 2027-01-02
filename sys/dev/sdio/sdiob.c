@@ -1134,6 +1134,21 @@ sdiob_reset_task(void *context, int pending __unused)
 	sc = periph->softc;
 	if (!sdiob_aic8800_bt_match(sc))
 		goto unlock;
+	/*
+	 * A failed reload retains the CAM hold but has no newbus device.
+	 * Only an explicit reset may discard this unpublished peripheral.
+	 */
+	if (sc->sdio_state == SDIO_STATE_RELOAD_FAILED &&
+	    sc->nb_state == NB_STATE_DEAD && sc->dev == NULL &&
+	    !sc->recovering && sc->ccb != NULL) {
+		req->error = EBUSY;
+		for (u_int i = 0; i < nitems(sc->child); i++) {
+			if (sc->child[i] != NULL)
+				goto unlock;
+		}
+		req->error = 0;
+		goto invalidate;
+	}
 	if (sc->sdio_state != SDIO_STATE_READY || sc->dev == NULL) {
 		req->error = EBUSY;
 		goto unlock;
@@ -1172,13 +1187,19 @@ sdiob_reset_task(void *context, int pending __unused)
 		goto free_scan;
 
 	xpt_path_lock(path);
+invalidate:
+	if ((periph->flags & CAM_PERIPH_INVALID) == 0 &&
+	    !xpt_async_try(AC_LOST_DEVICE, periph->path, NULL)) {
+		/* The bridge is gone but CAM still owns the original card. */
+		sc->sdio_state = SDIO_STATE_RELOAD_FAILED;
+		req->error = ENOMEM;
+		goto unlock;
+	}
 	sc->sdio_state = SDIO_STATE_DEAD;
 	xpt_free_ccb(sc->ccb);
 	sc->ccb = NULL;
-	if ((periph->flags & CAM_PERIPH_INVALID) == 0) {
-		xpt_async(AC_LOST_DEVICE, periph->path, NULL);
+	if ((periph->flags & CAM_PERIPH_INVALID) == 0)
 		cam_periph_invalidate(periph);
-	}
 	cam_periph_unhold(periph);
 	xpt_path_unlock(path);
 
@@ -1462,8 +1483,16 @@ sdiobdiscover(void *context, int pending)
 	cam_periph_lock(periph);
 	error = sdiob_get_card_info(sc);
 #ifdef AIC8800_BT
-	if (error == 0 && sdiob_aic8800_bt_match(sc))
+	if (error == 0 && sdiob_aic8800_bt_match(sc)) {
 		error = sdiob_aic8800_bt_load(sc);
+		if (error != 0 && sc->reset_request != NULL &&
+		    (periph->flags & CAM_PERIPH_INVALID) == 0) {
+			sc->sdio_state = SDIO_STATE_RELOAD_FAILED;
+			cam_periph_unlock(periph);
+			sdiob_finish_scan(sc, error);
+			return;
+		}
+	}
 #endif
 	if (error == 0)
 		sc->sdio_state = SDIO_STATE_READY;
