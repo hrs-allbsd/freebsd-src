@@ -344,7 +344,7 @@ bluetooth_stop()
 # Explicit SDIO recovery for a UART H4 transport with no active Wi-Fi driver.
 bluetooth_reselect()
 (
-	local dev bus tty baud lock pid i managed
+	local dev bus tty baud mask pid i managed
 
 	if [ "$#" -ne 4 ]; then
 		warn "Usage: service bluetooth reselect bth4N bus tty baud"
@@ -370,9 +370,12 @@ bluetooth_reselect()
 		managed=yes
 	fi
 
-	lock=/var/run/bluetooth-reselect.$dev
-	mkdir -m 700 "$lock" || return 1
-	trap 'rmdir "$lock"' EXIT
+	# Keep the inode across invocations.  Last close releases the lock.
+	mask=$(umask)
+	umask 077
+	exec 7>>"/var/run/bluetooth-reselect.$dev.lock"
+	umask "$mask"
+	lockf -t 0 7 || return 1
 	trap 'exit 1' HUP INT TERM
 	if [ "$managed" = yes ] && service bth4 status >/dev/null 2>&1; then
 		service bth4 stop || return 1
@@ -388,17 +391,17 @@ bluetooth_reselect()
 
 	# Let the service resolve the UART and manage the child lifetime.
 	if [ "$managed" = yes ]; then
-		service bth4 start
+		service bth4 start 7>&-
 		return $?
 	fi
 
-	/usr/sbin/bth4 "$dev" "$tty" "$baud" </dev/null >/dev/null 2>&1 &
+	/usr/sbin/bth4 "$dev" "$tty" "$baud" 7>&- </dev/null >/dev/null 2>&1 &
 	pid=$!
-	trap 'kill -TERM "$pid" 2>/dev/null; rmdir "$lock"' EXIT
+	trap 'kill -TERM "$pid" 2>/dev/null' EXIT
 	for i in 1 2 3 4 5; do
 		if ngctl show "$dev:" >/dev/null 2>&1; then
 			if (bluetooth_start "$dev"); then
-				trap 'rmdir "$lock"' EXIT
+				trap - EXIT
 				return 0
 			fi
 			break
