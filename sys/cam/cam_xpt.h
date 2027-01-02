@@ -115,6 +115,8 @@ void			xpt_print_path(struct cam_path *path);
 void			xpt_print(struct cam_path *path, const char *fmt, ...);
 void			xpt_async(uint32_t async_code, struct cam_path *path,
 				  void *async_arg);
+bool			xpt_async_try(uint32_t async_code, struct cam_path *path,
+				      void *async_arg);
 void			xpt_rescan(union ccb *ccb);
 void			xpt_hold_boot(void);
 void			xpt_release_boot(void);

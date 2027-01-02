@@ -4301,6 +4301,13 @@ xpt_async_bcast(struct async_list *async_head,
 void
 xpt_async(uint32_t async_code, struct cam_path *path, void *async_arg)
 {
+	(void)xpt_async_try(async_code, path, async_arg);
+}
+
+/* False means that no notification was queued. */
+bool
+xpt_async_try(uint32_t async_code, struct cam_path *path, void *async_arg)
+{
 	union ccb *ccb;
 	int size;
 
@@ -4308,14 +4315,14 @@ xpt_async(uint32_t async_code, struct cam_path *path, void *async_arg)
 	if (ccb == NULL) {
 		xpt_print(path, "Can't allocate CCB to send %s\n",
 		    xpt_async_string(async_code));
-		return;
+		return (false);
 	}
 
 	if (xpt_clone_path(&ccb->ccb_h.path, path) != 0) {
 		xpt_print(path, "Can't allocate path to send %s\n",
 		    xpt_async_string(async_code));
 		xpt_free_ccb(ccb);
-		return;
+		return (false);
 	}
 	ccb->ccb_h.path->periph = NULL;
 	ccb->ccb_h.func_code = XPT_ASYNC;
@@ -4337,7 +4344,7 @@ xpt_async(uint32_t async_code, struct cam_path *path, void *async_arg)
 			    xpt_async_string(async_code));
 			xpt_free_path(ccb->ccb_h.path);
 			xpt_free_ccb(ccb);
-			return;
+			return (false);
 		}
 		memcpy(ccb->casync.async_arg_ptr, async_arg, size);
 		ccb->casync.async_arg_size = size;
@@ -4350,6 +4357,7 @@ xpt_async(uint32_t async_code, struct cam_path *path, void *async_arg)
 	else
 		xpt_freeze_simq(path->bus->sim, 1);
 	xpt_action(ccb);
+	return (true);
 }
 
 static void
