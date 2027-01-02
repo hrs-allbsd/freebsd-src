@@ -30,6 +30,9 @@ struct sdiob_softc {
 	bool				recovering;
 	bool				aic_reset_required;
 	struct task			discover_task;
+#ifdef AIC8800_BT
+	struct sdiob_reset_request	*reset_request;
+#endif
 
 	/* Newbus side. */
 	device_t			dev;	/* Ourselves. */

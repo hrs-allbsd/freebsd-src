@@ -976,6 +976,12 @@ struct sdiob_reset_request {
 	LIST_ENTRY(sdiob_reset_request) link;
 	int bus;
 	int error;
+	/* Protected by sdiob_request_mtx. */
+	enum { SDIOB_BUSY, SDIOB_SCAN, SDIOB_DISCOVER, SDIOB_DONE } state;
+	union ccb *scan;
+	struct cam_ed *device;
+	bool abandoned;
+	int result;
 };
 
 static LIST_HEAD(, sdiob_reset_request) sdiob_requests =
@@ -994,6 +1000,109 @@ sdiob_request_find(int bus)
 			return (r);
 	}
 	return (NULL);
+}
+
+/* Consumes the lock and, after a timeout, the request itself. */
+static void
+sdiob_complete_locked(struct sdiob_reset_request *r, int error)
+{
+
+	mtx_assert(&sdiob_request_mtx, MA_OWNED);
+	if (r->abandoned) {
+		LIST_REMOVE(r, link);
+		mtx_unlock(&sdiob_request_mtx);
+		free(r, M_DEVBUF);
+		return;
+	}
+	r->result = error;
+	r->state = SDIOB_DONE;
+	wakeup(r);
+	mtx_unlock(&sdiob_request_mtx);
+}
+
+/* A successful probe still has an asynchronous registration pending. */
+static void
+sdiob_scan_done(struct cam_periph *periph, union ccb *ccb)
+{
+	struct sdiob_reset_request *r;
+	cam_status status;
+
+	status = ccb->ccb_h.status & CAM_STATUS_MASK;
+	mtx_lock(&sdiob_request_mtx);
+	r = sdiob_request_find(xpt_path_path_id(ccb->ccb_h.path));
+	if (r != NULL && r->state == SDIOB_SCAN && r->scan == ccb) {
+		r->scan = NULL;
+		if (status != CAM_REQ_CMP)
+			sdiob_complete_locked(r,
+			    status == CAM_BUSY ? EBUSY :
+			    status == CAM_RESRC_UNAVAIL ? ENOMEM : ENXIO);
+		else
+			mtx_unlock(&sdiob_request_mtx);
+	} else
+		mtx_unlock(&sdiob_request_mtx);
+	xpt_free_path(ccb->ccb_h.path);
+	xpt_free_ccb(ccb);
+}
+
+/* No deferred registration is pending on a terminal allocation error. */
+static void
+sdiob_registration_failed(struct cam_path *path)
+{
+	struct sdiob_reset_request *r;
+
+	if (xpt_path_target_id(path) != 0 || xpt_path_lun_id(path) != 0)
+		return;
+	mtx_lock(&sdiob_request_mtx);
+	r = sdiob_request_find(xpt_path_path_id(path));
+	if (r != NULL && r->state == SDIOB_SCAN && r->device == path->device)
+		sdiob_complete_locked(r, ENXIO);
+	else
+		mtx_unlock(&sdiob_request_mtx);
+}
+
+/* Bind the first replacement peripheral to the outstanding reset. */
+static void
+sdiob_claim_scan(struct sdiob_softc *sc)
+{
+	struct sdiob_reset_request *r;
+	struct cam_path *path;
+
+	path = sc->periph->path;
+	if (xpt_path_target_id(path) != 0 || xpt_path_lun_id(path) != 0)
+		return;
+	mtx_lock(&sdiob_request_mtx);
+	r = sdiob_request_find(xpt_path_path_id(path));
+	if (r != NULL && r->state == SDIOB_SCAN && r->device == path->device) {
+		r->state = SDIOB_DISCOVER;
+		sc->reset_request = r;
+	}
+	mtx_unlock(&sdiob_request_mtx);
+}
+
+static void
+sdiob_finish_scan(struct sdiob_softc *sc, int error)
+{
+	struct sdiob_reset_request *r;
+
+	r = sc->reset_request;
+	if (r == NULL)
+		return;
+	sc->reset_request = NULL;
+	if (error == 0) {
+		bus_topo_lock();
+		cam_periph_lock(sc->periph);
+		if ((sc->periph->flags & CAM_PERIPH_INVALID) != 0 ||
+		    !sdiob_aic8800_bt_match(sc) || sc->aic_reset_required ||
+		    sc->sdio_state != SDIO_STATE_READY ||
+		    sc->nb_state != NB_STATE_READY || sc->dev == NULL ||
+		    !device_is_attached(sc->dev))
+			error = ENXIO;
+		cam_periph_unlock(sc->periph);
+		bus_topo_unlock();
+	}
+
+	mtx_lock(&sdiob_request_mtx);
+	sdiob_complete_locked(r, error);
 }
 
 SYSCTL_NODE(_hw, OID_AUTO, sdiob, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
@@ -1077,6 +1186,13 @@ sdiob_reset_task(void *context, int pending __unused)
 	 * MMC probe power-cycles the SDIO pwrseq and announces the new card.
 	 * Normal discovery loads the firmware before publishing its children.
 	 */
+	mtx_lock(&sdiob_request_mtx);
+	scan->ccb_h.cbfcnp = sdiob_scan_done;
+	scan->crcn.flags = CAM_MMC_WAIT_PROBE;
+	req->device = path->device;
+	req->scan = scan;
+	req->state = SDIOB_SCAN;
+	mtx_unlock(&sdiob_request_mtx);
 	xpt_rescan(scan);
 	return;
 
@@ -1251,6 +1367,7 @@ sdiob_recovery_sysctl(SYSCTL_HANDLER_ARGS)
 {
 	struct sdiob_reset_request *request;
 	struct task task;
+	sbintime_t deadline;
 	int bus, error;
 
 	bus = -1;
@@ -1283,6 +1400,21 @@ sdiob_recovery_sysctl(SYSCTL_HANDLER_ARGS)
 	}
 
 	mtx_lock(&sdiob_request_mtx);
+	/* Discovery runs on the same worker as reset.  Wait here instead. */
+	if (error == 0 && arg2 == 0) {
+		deadline = sbinuptime() + 15 * SBT_1S;
+		while (request->state != SDIOB_DONE) {
+			if (sbinuptime() >= deadline) {
+				/* Late discovery owns the request from now on. */
+				request->abandoned = true;
+				mtx_unlock(&sdiob_request_mtx);
+				return (ETIMEDOUT);
+			}
+			msleep_sbt(request, &sdiob_request_mtx, PWAIT,
+			    "sdioscan", deadline, 0, C_ABSOLUTE);
+		}
+		error = request->result;
+	}
 	LIST_REMOVE(request, link);
 	mtx_unlock(&sdiob_request_mtx);
 	free(request, M_DEVBUF);
@@ -1310,6 +1442,9 @@ sdiobdiscover(void *context, int pending)
 
 	/* Periph was held for us when this task was enqueued. */
 	if ((periph->flags & CAM_PERIPH_INVALID) != 0) {
+#ifdef AIC8800_BT
+		sdiob_finish_scan(periph->softc, ENXIO);
+#endif
 		cam_periph_release(periph);
 		return;
 	}
@@ -1336,8 +1471,12 @@ sdiobdiscover(void *context, int pending)
 		sc->sdio_state = SDIO_STATE_DEAD;
 	cam_periph_unlock(periph);
 
-	if (error)
+	if (error != 0) {
+#ifdef AIC8800_BT
+		sdiob_finish_scan(sc, error);
+#endif
 		return;
+	}
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("%s: num_func %d\n",
 	    __func__, sc->cardinfo.num_funcs));
@@ -1358,6 +1497,7 @@ sdiobdiscover(void *context, int pending)
 		else
 			xpt_print(periph->path, "AIC8800D80 SDIO published\n");
 	}
+	sdiob_finish_scan(sc, error);
 #endif
 
 	return;
@@ -1400,10 +1540,23 @@ sdiobregister(struct cam_periph *periph, void *arg)
 	}
 	periph->softc = sc;
 	sc->periph = periph;
+#ifdef AIC8800_BT
+	sdiob_claim_scan(sc);
+#endif
 	cam_periph_unlock(periph);
 
 	error = taskqueue_enqueue(taskqueue_sdiob, &sc->discover_task);
 
+	if (error != 0) {
+#ifdef AIC8800_BT
+		sdiob_finish_scan(sc, error);
+#endif
+		cam_periph_lock(periph);
+		cam_periph_unhold(periph);
+		periph->softc = NULL;
+		free(sc, M_DEVBUF);
+		return (CAM_REQ_CMP_ERR);
+	}
 	cam_periph_lock(periph);
 	/* Discovery uses its own CCB and needs no scheduled start. */
 
@@ -1464,6 +1617,9 @@ sdiobasync(void *softc, uint32_t code, struct cam_path *path, void *arg)
 		    CARD_FEATURE_MEMORY)) {
 			CAM_DEBUG(path, CAM_DEBUG_TRACE,
 			     ("Memory card, not interested\n"));
+#ifdef AIC8800_BT
+			sdiob_registration_failed(path);
+#endif
 			break;
 		}
 
@@ -1474,6 +1630,11 @@ sdiobasync(void *softc, uint32_t code, struct cam_path *path, void *arg)
 		status = cam_periph_alloc(sdiobregister, sdioboninvalidate,
 		    sdiobcleanup, sdiobstart, SDIOB_NAME_S, CAM_PERIPH_BIO, path,
 		    sdiobasync, AC_FOUND_DEVICE, cgd);
+#ifdef AIC8800_BT
+		if (status != CAM_REQ_CMP && status != CAM_REQ_INPROG &&
+		    status != CAM_REQ_INVALID)
+			sdiob_registration_failed(path);
+#endif
 		if (status != CAM_REQ_CMP && status != CAM_REQ_INPROG)
 			CAM_DEBUG(path, CAM_DEBUG_PERIPH,
 			     ("%s: Unable to attach to new device due to "
