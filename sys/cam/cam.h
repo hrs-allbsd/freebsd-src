@@ -119,7 +119,8 @@ typedef struct {
 typedef enum {
 	CAM_FLAG_NONE		= 0x00,
 	CAM_EXPECT_INQ_CHANGE	= 0x01,
-	CAM_RETRY_SELTO		= 0x02 /* Retry Selection Timeouts */
+	CAM_RETRY_SELTO		= 0x02, /* Retry Selection Timeouts */
+	CAM_MMC_WAIT_PROBE	= 0x04 /* Complete after MMC probe */
 } cam_flags;
 
 enum {

@@ -181,6 +181,7 @@ typedef struct {
 #define PROBE_FLAG_NO_S18R	0x2 /* Retry at 3.3 V only */
 #define PROBE_FLAG_ACMD_SENT	0x1 /* CMD55 is sent, card expects ACMD */
 	struct cam_periph *periph;
+	union ccb *scan;
 } mmcprobe_softc;
 
 /* XPort functions -- an interface to CAM at periph side */
@@ -288,8 +289,10 @@ mmc_scan_lun(struct cam_periph *periph, struct cam_path *path,
 			xpt_print(path,
 	"xpt_scan_lun: cam_alloc_periph returned an error, can't continue probe\n");
 		}
-		request_ccb->ccb_h.status = status;
-		xpt_done(request_ccb);
+		if (status != CAM_REQ_CMP || (flags & CAM_MMC_WAIT_PROBE) == 0) {
+			request_ccb->ccb_h.status = status;
+			xpt_done(request_ccb);
+		}
 	}
 
 	if (lock)
@@ -531,6 +534,8 @@ mmcprobe_register(struct cam_periph *periph, void *arg)
 		return(CAM_REQ_CMP_ERR);
 	}
 
+	softc->scan = (request_ccb->crcn.flags & CAM_MMC_WAIT_PROBE) != 0 ?
+		request_ccb : NULL;
 	softc->flags = 0;
 	periph->softc = softc;
 	softc->periph = periph;
@@ -1203,11 +1208,25 @@ finish:
 			xpt_acquire_device(path->device);
 			done_ccb->ccb_h.func_code = XPT_GDEV_TYPE;
 			xpt_action(done_ccb);
-			xpt_async(AC_FOUND_DEVICE, path, done_ccb);
+			if (softc->scan == NULL)
+				xpt_async(AC_FOUND_DEVICE, path, done_ccb);
+			else if (!xpt_async_try(AC_FOUND_DEVICE, path, done_ccb)) {
+				/* Undo publication so a fresh scan can announce it. */
+				path->device->flags |= CAM_DEV_UNCONFIGURED;
+				xpt_release_device(path->device);
+				softc->scan->ccb_h.status = CAM_RESRC_UNAVAIL;
+				xpt_done(softc->scan);
+				softc->scan = NULL;
+			}
 		}
 	}
 	xpt_release_ccb(done_ccb);
 	if (softc->action == PROBE_DONE || softc->action == PROBE_INVALID) {
+		if (softc->scan != NULL) {
+			softc->scan->ccb_h.status = softc->action == PROBE_DONE ?
+			    CAM_REQ_CMP : CAM_DEV_NOT_THERE;
+			xpt_done(softc->scan);
+		}
 		cam_periph_invalidate(periph);
 		cam_periph_release_locked(periph);
 	}
