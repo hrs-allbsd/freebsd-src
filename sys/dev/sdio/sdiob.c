@@ -973,9 +973,28 @@ sdio_newbus_sim_add(struct sdiob_softc *sc)
 
 #ifdef AIC8800_BT
 struct sdiob_reset_request {
+	LIST_ENTRY(sdiob_reset_request) link;
 	int bus;
 	int error;
 };
+
+static LIST_HEAD(, sdiob_reset_request) sdiob_requests =
+    LIST_HEAD_INITIALIZER(sdiob_requests);
+static struct mtx sdiob_request_mtx;
+MTX_SYSINIT(sdiob_request, &sdiob_request_mtx, "sdiob requests", MTX_DEF);
+
+static struct sdiob_reset_request *
+sdiob_request_find(int bus)
+{
+	struct sdiob_reset_request *r;
+
+	mtx_assert(&sdiob_request_mtx, MA_OWNED);
+	LIST_FOREACH(r, &sdiob_requests, link) {
+		if (r->bus == bus)
+			return (r);
+	}
+	return (NULL);
+}
 
 SYSCTL_NODE(_hw, OID_AUTO, sdiob, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
     "SDIO bridge");
@@ -1230,7 +1249,7 @@ free_path:
 static int
 sdiob_recovery_sysctl(SYSCTL_HANDLER_ARGS)
 {
-	struct sdiob_reset_request request;
+	struct sdiob_reset_request *request;
 	struct task task;
 	int bus, error;
 
@@ -1242,15 +1261,32 @@ sdiob_recovery_sysctl(SYSCTL_HANDLER_ARGS)
 	    (path_id_t)bus == CAM_BUS_WILDCARD)
 		return (EINVAL);
 
-	request.bus = bus;
-	request.error = EIO;
+	/* Reject a competing operation before it can queue behind us. */
+	request = malloc(sizeof(*request), M_DEVBUF, M_WAITOK | M_ZERO);
+	request->bus = bus;
+	request->error = EIO;
+	mtx_lock(&sdiob_request_mtx);
+	if (sdiob_request_find(bus) != NULL) {
+		mtx_unlock(&sdiob_request_mtx);
+		free(request, M_DEVBUF);
+		return (EBUSY);
+	}
+	LIST_INSERT_HEAD(&sdiob_requests, request, link);
+	mtx_unlock(&sdiob_request_mtx);
+
 	TASK_INIT(&task, 0, arg2 != 0 ? sdiob_reselect_task : sdiob_reset_task,
-	    &request);
+	    request);
 	error = taskqueue_enqueue(taskqueue_sdiob, &task);
-	if (error != 0)
-		return (error);
-	taskqueue_drain(taskqueue_sdiob, &task);
-	return (request.error);
+	if (error == 0) {
+		taskqueue_drain(taskqueue_sdiob, &task);
+		error = request->error;
+	}
+
+	mtx_lock(&sdiob_request_mtx);
+	LIST_REMOVE(request, link);
+	mtx_unlock(&sdiob_request_mtx);
+	free(request, M_DEVBUF);
+	return (error);
 }
 
 SYSCTL_PROC(_hw_sdiob, OID_AUTO, aic8800_bt_reset,
